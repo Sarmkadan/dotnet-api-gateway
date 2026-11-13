@@ -5,6 +5,8 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
     allow:
       - dependency-type: "direct"
       - dependency-type: "indirect"
@@ -16,6 +18,8 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
     allow:
       - dependency-type: "direct"
       - dependency-type: "indirect"
