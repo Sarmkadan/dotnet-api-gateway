@@ -229,6 +229,123 @@ var deleteResponse = await client.DeleteAsync($"/api/GatewayManagement/routes/{c
 deleteResponse.EnsureSuccessStatusCode();
 ```
 
+## GatewayManagementService
+
+The `GatewayManagementService` class provides the core business logic for managing gateway routes, circuit breakers, rate limits, and metrics. It orchestrates operations across the routing, circuit breaker, rate limiting, and metrics services, offering a unified API for gateway administration tasks including route CRUD operations, health monitoring, and system state management.
+
+Example usage:
+
+```csharp
+using DotNetApiGateway.Models;
+using DotNetApiGateway.Repositories;
+using DotNetApiGateway.Services;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using System;
+using System.Threading.Tasks;
+
+// Setup dependency injection (typically done in Program.cs)
+var services = new ServiceCollection();
+services.AddLogging(logging => logging.AddConsole());
+services.AddSingleton<GatewayRouteRepository>();
+services.AddSingleton<RoutingService>();
+services.AddSingleton<CircuitBreakerService>();
+services.AddSingleton<RateLimitingService>();
+services.AddSingleton<MetricsService>();
+services.AddSingleton<GatewayManagementService>();
+
+var serviceProvider = services.BuildServiceProvider();
+var managementService = serviceProvider.GetRequiredService<GatewayManagementService>();
+
+// Create a new gateway route
+var newRoute = new GatewayRoute
+{
+    Id = "user-api-route",
+    Name = "User API Route",
+    PathPattern = "/api/users/{id}",
+    AllowedMethods = ["GET", "PUT", "DELETE"],
+    IsActive = true,
+    TimeoutSeconds = 30,
+    Targets = new List<RouteTarget>
+    {
+        new RouteTarget
+        {
+            Name = "user-service-primary",
+            BaseUrl = "https://user-service.internal:8080",
+            Weight = 70,
+            IsHealthy = true
+        }
+    }
+};
+
+var createdRoute = await managementService.CreateRouteAsync(newRoute);
+Console.WriteLine($"Created route: {createdRoute.Id}");
+
+// Get all routes with their metrics
+var allRoutesWithMetrics = await managementService.GetAllRoutesWithMetricsAsync();
+Console.WriteLine($"Total routes: {allRoutesWithMetrics.Count()}");
+
+// Get a specific route with metrics
+var (route, metrics) = await managementService.GetRouteByIdWithMetricsAsync(createdRoute.Id);
+if (route != null)
+{
+    Console.WriteLine($"Route: {route.Name}, Metrics retrieved: {metrics != null}");
+}
+
+// Update a route
+var updatedRoute = new GatewayRoute
+{
+    Name = "User API Route - Updated",
+    PathPattern = "/api/users/{userId}",
+    AllowedMethods = ["GET", "PUT", "DELETE", "PATCH"],
+    IsActive = true,
+    TimeoutSeconds = 45
+};
+
+var updated = await managementService.UpdateRouteAsync(createdRoute.Id, updatedRoute);
+Console.WriteLine($"Updated route: {updated.Name}");
+
+// Get route-specific metrics
+var routeMetrics = await managementService.GetRouteMetricsAsync(createdRoute.Id);
+Console.WriteLine($"Route metrics retrieved");
+
+// Get circuit breaker statuses for all targets
+var circuitBreakerStatuses = await managementService.GetCircuitBreakerStatusesAsync();
+Console.WriteLine($"Circuit breakers: {circuitBreakerStatuses.Count()}");
+
+// Reset a circuit breaker
+var resetStatus = await managementService.ResetCircuitBreakerAsync("user-service-primary");
+Console.WriteLine($"Circuit breaker reset: {resetStatus}");
+
+// Get rate limit status for a client
+var rateLimitStatus = await managementService.GetRateLimitStatusAsync("client-123");
+Console.WriteLine($"Rate limit status retrieved");
+
+// Reset rate limits for a specific key
+await managementService.ResetRateLimitForKeyAsync("client-123");
+Console.WriteLine("Rate limit reset for client-123");
+
+// Reset all rate limits
+await managementService.ResetAllRateLimitsAsync();
+Console.WriteLine("All rate limits reset");
+
+// Get global gateway metrics
+var globalMetrics = await managementService.GetGlobalMetricsAsync();
+Console.WriteLine($"Global metrics: {globalMetrics}");
+
+// Delete a route
+bool deleted = await managementService.DeleteRouteAsync(createdRoute.Id);
+Console.WriteLine($"Route deleted: {deleted}");
+
+// Get hot reload status
+var hotReloadStatus = managementService.GetHotReloadStatus();
+Console.WriteLine($"Hot reload status: route table version {hotReloadStatus.routeTableVersion}");
+
+// Trigger manual route reload
+var reloadResult = await managementService.TriggerRouteReloadAsync();
+Console.WriteLine($"Route reload: {reloadResult}");
+```
+
 ## CircuitBreakerPolicy
 
 The `CircuitBreakerPolicy` class defines fault-tolerance rules for the API gateway's circuit breaker pattern implementation. It configures thresholds for failure/success detection, timeout behavior, retry logic, and HTTP status codes that trigger circuit breaking. The policy can be enabled/disabled per route or service and is validated before use to ensure configuration integrity.
