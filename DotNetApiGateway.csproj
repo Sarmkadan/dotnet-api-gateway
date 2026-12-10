@@ -27,6 +27,7 @@
     <Compile Remove="benchmarks\**" />
     <Compile Remove="tests\**" />
     <Compile Remove="examples\**" />
+    <InternalsVisibleTo Include="dotnet-api-gateway.Tests" />
     <Content Remove="benchmarks\**;tests\**;examples\**" />
     <None Remove="benchmarks\**;tests\**;examples\**" />
   </ItemGroup>

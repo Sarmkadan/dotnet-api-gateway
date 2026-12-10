@@ -634,4 +634,144 @@ public class RequestCoalescingServiceTests : IDisposable
         Assert.Empty(result2);
         Assert.Equal(0, _service.ActiveCoalescingGroups);
     }
+
+    /// <summary>
+    /// Tests that a stale leader finishing after its entry was purged does not remove the newer leader's entry for the same key.
+    /// </summary>
+    /// <returns>A task that represents the asynchronous test operation.</returns>
+    [Fact]
+    public async Task GetOrCoalesceAsync_StaleLeaderCompletes_DoesNotRemoveNewerLeaderEntry()
+    {
+        // Arrange
+        var key = "stale:GET:/api/stale";
+        var fetchCount = 0;
+        var staleGate = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var staleStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var newGate = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var newStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var staleLeader = _service.GetOrCoalesceAsync(key, async ct =>
+        {
+            Interlocked.Increment(ref fetchCount);
+            staleStarted.TrySetResult();
+            return await staleGate.Task;
+        }, _defaultPolicy);
+        await staleStarted.Task;
+
+        // Act 1: purge as if the stale leader had outlived the stale threshold.
+        _service.PurgeStaleEntriesAt(DateTimeOffset.UtcNow + TimeSpan.FromMinutes(3));
+        Assert.Equal(0, _service.ActiveCoalescingGroups);
+
+        // A new request for the same key becomes the leader of a fresh entry.
+        var newLeader = _service.GetOrCoalesceAsync(key, async ct =>
+        {
+            Interlocked.Increment(ref fetchCount);
+            newStarted.TrySetResult();
+            return await newGate.Task;
+        }, _defaultPolicy);
+        await newStarted.Task;
+
+        // Act 2: the stale leader finishes while the newer leader is still in flight.
+        staleGate.SetResult(new byte[] { 1 });
+        await staleLeader;
+
+        // Assert: the newer entry survived, so a third request joins it instead of fetching again.
+        Assert.Equal(1, _service.ActiveCoalescingGroups);
+        var follower = _service.GetOrCoalesceAsync(key, ct =>
+        {
+            Interlocked.Increment(ref fetchCount);
+            return Task.FromResult<byte[]?>(new byte[] { 3 });
+        }, _defaultPolicy);
+
+        newGate.SetResult(new byte[] { 2 });
+
+        // Assert
+        Assert.Equal(new byte[] { 2 }, await follower);
+        Assert.Equal(new byte[] { 2 }, await newLeader);
+        Assert.Equal(2, fetchCount);
+        Assert.Equal(0, _service.ActiveCoalescingGroups);
+    }
+
+    /// <summary>
+    /// Tests that concurrent joiners never register more followers than <see cref="RequestCoalescingPolicy.MaxQueuedRequests"/>.
+    /// Joiners over the limit must execute independently, so the fetch count reflects the number of rejected joiners.
+    /// </summary>
+    /// <returns>A task that represents the asynchronous test operation.</returns>
+    [Fact]
+    public async Task GetOrCoalesceAsync_ConcurrentJoiners_NeverExceedMaxQueuedRequests()
+    {
+        // Arrange
+        const int maxQueued = 5;
+        const int joinerCount = 64;
+        var key = "limit:GET:/api/limit";
+        var policy = new RequestCoalescingPolicy
+        {
+            TimeoutMs = 30000,
+            MaxQueuedRequests = maxQueued,
+            Enabled = true,
+            IncludeQueryString = true,
+            CoalescibleMethods = ["GET", "HEAD"]
+        };
+
+        var fetchCount = 0;
+        var leaderStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Func<CancellationToken, Task<byte[]?>> fetchFunc = async ct =>
+        {
+            if (Interlocked.Increment(ref fetchCount) == 1)
+            {
+                leaderStarted.TrySetResult();
+                return await gate.Task;
+            }
+
+            return new byte[] { 2 };
+        };
+
+        var leader = _service.GetOrCoalesceAsync(key, fetchFunc, policy);
+        await leaderStarted.Task;
+
+        // Act: the leader is held in flight, so each joiner's join-or-fallback decision is made
+        // synchronously inside its call; Parallel.For returns only after every decision is made.
+        var attempts = new Task<byte[]?>[joinerCount];
+        Parallel.For(0, joinerCount, i =>
+        {
+            attempts[i] = _service.GetOrCoalesceAsync(key, fetchFunc, policy);
+        });
+
+        gate.SetResult(new byte[] { 1 });
+        var joinerResults = await Task.WhenAll(attempts);
+        var leaderResult = await leader;
+
+        // Assert
+        var joinedFollowers = joinerResults.Count(r => r![0] == 1);
+        var independentCalls = joinerResults.Count(r => r![0] == 2);
+        Assert.Equal(new byte[] { 1 }, leaderResult);
+        Assert.Equal(maxQueued, joinedFollowers);
+        Assert.Equal(joinerCount - maxQueued, independentCalls);
+        Assert.Equal(1 + (joinerCount - maxQueued), fetchCount);
+        Assert.Equal(0, _service.ActiveCoalescingGroups);
+    }
+
+    /// <summary>
+    /// Tests that disposing the service clears in-flight entries after failing their pending callers.
+    /// </summary>
+    /// <returns>A task that represents the asynchronous test operation.</returns>
+    [Fact]
+    public async Task Dispose_ClearsInFlightEntries()
+    {
+        // Arrange
+        var key = "dispose-clear:GET:/api/dispose";
+        var gate = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var leader = _service.GetOrCoalesceAsync(key, _ => gate.Task, _defaultPolicy);
+        var follower = _service.GetOrCoalesceAsync(key, _ => gate.Task, _defaultPolicy);
+        Assert.Equal(1, _service.ActiveCoalescingGroups);
+
+        // Act
+        _service.Dispose();
+
+        // Assert
+        Assert.Equal(0, _service.ActiveCoalescingGroups);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => follower);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => leader);
+    }
 }

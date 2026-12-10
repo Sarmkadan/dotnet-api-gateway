@@ -70,9 +70,8 @@ public class RequestCoalescingService : IDisposable
 
         // A leader is already running — try to join it.
         if (_inFlight.TryGetValue(key, out var existing) &&
-            existing.FollowerCount < policy.MaxQueuedRequests)
+            existing.TryAddFollower(policy.MaxQueuedRequests))
         {
-            existing.IncrementFollowers();
             _logger.LogDebug(
                 "Coalescing request for key '{Key}'; queued followers: {Count}",
                 key, existing.FollowerCount);
@@ -151,13 +150,20 @@ public class RequestCoalescingService : IDisposable
         }
         finally
         {
-            _inFlight.TryRemove(key, out _);
+            // Remove only this leader's entry: a purged entry may have been replaced by a newer leader.
+            _inFlight.TryRemove(new KeyValuePair<string, CoalescedEntry>(key, entry));
         }
     }
 
-    private void PurgeStaleEntries(object? state)
+    private void PurgeStaleEntries(object? state) => PurgeStaleEntriesAt(DateTimeOffset.UtcNow);
+
+    /// <summary>
+    /// Fails and removes every entry created before <paramref name="now"/> minus the stale threshold.
+    /// </summary>
+    /// <param name="now">Reference time used to compute the stale cutoff.</param>
+    internal void PurgeStaleEntriesAt(DateTimeOffset now)
     {
-        var cutoff = DateTimeOffset.UtcNow - StaleEntryThreshold;
+        var cutoff = now - StaleEntryThreshold;
         var staleKeys = _inFlight
             .Where(kvp => kvp.Value.CreatedAt < cutoff)
             .Select(kvp => kvp.Key)
@@ -185,6 +191,8 @@ public class RequestCoalescingService : IDisposable
 
         foreach (var entry in _inFlight.Values)
             entry.Tcs.TrySetException(new ObjectDisposedException(nameof(RequestCoalescingService)));
+
+        _inFlight.Clear();
     }
 
     // ---------------------------------------------------------------------------
@@ -208,8 +216,20 @@ public class RequestCoalescingService : IDisposable
         /// <summary>Current number of follower requests joined to this entry.</summary>
         public int FollowerCount => _followerCount;
 
-        /// <summary>Atomically increments the follower count.</summary>
-        public void IncrementFollowers() => Interlocked.Increment(ref _followerCount);
+        /// <summary>
+        /// Atomically registers a follower unless that would exceed <paramref name="maxFollowers"/>.
+        /// On <see langword="true"/> the caller must call <see cref="DecrementFollowers"/> when it stops waiting.
+        /// </summary>
+        /// <param name="maxFollowers">Upper bound on concurrent followers, inclusive.</param>
+        /// <returns><see langword="true"/> if the follower was registered; otherwise <see langword="false"/>.</returns>
+        public bool TryAddFollower(int maxFollowers)
+        {
+            if (Interlocked.Increment(ref _followerCount) <= maxFollowers)
+                return true;
+
+            Interlocked.Decrement(ref _followerCount);
+            return false;
+        }
 
         /// <summary>Atomically decrements the follower count.</summary>
         public void DecrementFollowers() => Interlocked.Decrement(ref _followerCount);
