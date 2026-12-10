@@ -149,13 +149,15 @@ public sealed class RequestAggregationService
                 var result = await ExecuteTargetRequestAsync(target, response.CancellationToken);
                 response.AddResponse(target.Id, result.StatusCode, result.Body, result.Headers, result.Duration);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !response.CancellationToken.IsCancellationRequested)
             {
+                // An OperationCanceledException here comes from the part's own timeout, since the aggregation token was not cancelled.
+                var timedOut = ex is OperationCanceledException;
                 _logger.LogError(ex, "Error executing sequential aggregated request for target '{TargetId}'", target.Id);
                 if (!target.Optional)
                     throw;
 
-                response.AddResponse(target.Id, 500, null, null, null, ex.Message);
+                response.AddResponse(target.Id, timedOut ? 504 : 500, null, null, null, timedOut ? "timeout" : ex.Message);
             }
         }
     }
@@ -182,13 +184,15 @@ public sealed class RequestAggregationService
                     var result = await ExecuteTargetRequestAsync(target, linkedCts.Token);
                     response.AddResponse(target.Id, result.StatusCode, result.Body, result.Headers, result.Duration);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not OperationCanceledException || !cts.IsCancellationRequested)
                 {
+                    // An OperationCanceledException here comes from the part's own timeout, since the aggregation token was not cancelled.
+                    var timedOut = ex is OperationCanceledException;
                     _logger.LogError(ex, "Error executing parallel aggregated request for target '{TargetId}'", target.Id);
                     if (!target.Optional)
                         throw;
 
-                    response.AddResponse(target.Id, 500, null, null, null, ex.Message);
+                    response.AddResponse(target.Id, timedOut ? 504 : 500, null, null, null, timedOut ? "timeout" : ex.Message);
                 }
                 finally
                 {
@@ -199,7 +203,14 @@ public sealed class RequestAggregationService
             tasks.Add(task);
         }
 
-        await Task.WhenAll(tasks);
+        try
+        {
+            await Task.WhenAll(tasks);
+        }
+        finally
+        {
+            cts.Dispose();
+        }
     }
 
     private async Task ExecuteFirstSuccessAsync(
@@ -375,8 +386,8 @@ public sealed class RequestAggregationService
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(timeout);
 
-        var httpResponse = await _httpClient.SendAsync(httpRequest, cts.Token);
-        var body = await httpResponse.Content.ReadAsStringAsync(cancellationToken);
+        using var httpResponse = await _httpClient.SendAsync(httpRequest, cts.Token);
+        var body = await httpResponse.Content.ReadAsStringAsync(cts.Token);
 
         var headers = httpResponse.Headers.ToDictionary(x => x.Key, x => x.Value.FirstOrDefault() ?? string.Empty);
 
