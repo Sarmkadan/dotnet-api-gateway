@@ -34,7 +34,10 @@ public class WebhookManagementControllerTests
         _urlValidator = new WebhookCallbackUrlValidator(
             Options.Create(new WebhookSecurityOptions()),
             new Mock<ILogger<WebhookCallbackUrlValidator>>().Object);
-        _registry = new WebhookRegistry(new Mock<ILogger<WebhookRegistry>>().Object, _urlValidator);
+        _registry = new WebhookRegistry(
+            new Mock<ILogger<WebhookRegistry>>().Object,
+            _urlValidator,
+            new Mock<IHttpClientFactory>().Object);
         _controller = new WebhookManagementController(_registry, _urlValidator, _loggerMock.Object);
     }
 

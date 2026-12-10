@@ -5,6 +5,7 @@
 // =============================================================================
 
 using DotNetApiGateway.Configuration;
+using System.Net;
 using DotNetApiGateway.Integration;
 using FluentAssertions;
 using Microsoft.Extensions.Logging;
@@ -28,7 +29,173 @@ public sealed class WebhookRegistryTests
         var urlValidator = new WebhookCallbackUrlValidator(
             Options.Create(new WebhookSecurityOptions()),
             new Mock<ILogger<WebhookCallbackUrlValidator>>().Object);
-        _registry = new WebhookRegistry(_mockLogger.Object, urlValidator);
+        _registry = new WebhookRegistry(_mockLogger.Object, urlValidator, new Mock<IHttpClientFactory>().Object);
+    }
+
+    /// <summary>
+    /// Creates a registry whose webhook deliveries are answered by the given stub handler instead of the network.
+    /// </summary>
+    private WebhookRegistry CreateRegistryWithHandler(StubHttpMessageHandler handler)
+    {
+        var factory = new Mock<IHttpClientFactory>();
+        factory.Setup(f => f.CreateClient(WebhookRegistry.HttpClientName))
+            .Returns(() => new HttpClient(handler, disposeHandler: false));
+
+        var urlValidator = new WebhookCallbackUrlValidator(
+            Options.Create(new WebhookSecurityOptions()),
+            new Mock<ILogger<WebhookCallbackUrlValidator>>().Object);
+        return new WebhookRegistry(_mockLogger.Object, urlValidator, factory.Object);
+    }
+
+    /// <summary>
+    /// Creates a subscription that never retries, so each publish produces exactly one delivery attempt.
+    /// </summary>
+    private static global::DotNetApiGateway.Integration.WebhookSubscription CreateNoRetrySubscription() =>
+        new()
+        {
+            CallbackUrl = "https://93.184.216.34/webhook",
+            EventTypes = ["user.created"],
+            CurrentSecret = "secret123",
+            RetryPolicy = new global::DotNetApiGateway.Integration.WebhookRetryPolicy { MaxRetries = 0 }
+        };
+
+    /// <summary>
+    /// Stub HTTP handler that answers every request with <see cref="StatusCode"/> and counts the calls.
+    /// </summary>
+    private sealed class StubHttpMessageHandler : HttpMessageHandler
+    {
+        public HttpStatusCode StatusCode { get; set; }
+
+        public int CallCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            CallCount++;
+            return Task.FromResult(new HttpResponseMessage(StatusCode));
+        }
+    }
+
+    /// <summary>
+    /// Tests that five consecutive failures within one hour auto-disable the subscription.
+    /// </summary>
+    [Fact]
+    public async Task PublishEventAsync_FiveFailuresWithinWindow_DisablesSubscription()
+    {
+        // Arrange
+        var handler = new StubHttpMessageHandler { StatusCode = HttpStatusCode.InternalServerError };
+        var registry = CreateRegistryWithHandler(handler);
+        var subscription = CreateNoRetrySubscription();
+        registry.Register(subscription);
+
+        // Act
+        for (int i = 0; i < 5; i++)
+        {
+            await registry.PublishEventAsync(new global::DotNetApiGateway.Integration.WebhookEvent { EventType = "user.created" });
+        }
+
+        // Assert
+        handler.CallCount.Should().Be(5);
+        subscription.ConsecutiveFailures.Should().Be(5);
+        subscription.Active.Should().BeFalse();
+    }
+
+    /// <summary>
+    /// Tests that four consecutive failures do not auto-disable the subscription.
+    /// </summary>
+    [Fact]
+    public async Task PublishEventAsync_FourFailures_KeepsSubscriptionActive()
+    {
+        // Arrange
+        var handler = new StubHttpMessageHandler { StatusCode = HttpStatusCode.InternalServerError };
+        var registry = CreateRegistryWithHandler(handler);
+        var subscription = CreateNoRetrySubscription();
+        registry.Register(subscription);
+
+        // Act
+        for (int i = 0; i < 4; i++)
+        {
+            await registry.PublishEventAsync(new global::DotNetApiGateway.Integration.WebhookEvent { EventType = "user.created" });
+        }
+
+        // Assert
+        subscription.ConsecutiveFailures.Should().Be(4);
+        subscription.Active.Should().BeTrue();
+    }
+
+    /// <summary>
+    /// Tests that a fifth failure landing more than one hour after the streak's first failure does not disable the subscription
+    /// and starts a new streak.
+    /// </summary>
+    [Fact]
+    public async Task PublishEventAsync_FifthFailureOutsideWindow_DoesNotDisableSubscription()
+    {
+        // Arrange
+        var handler = new StubHttpMessageHandler { StatusCode = HttpStatusCode.InternalServerError };
+        var registry = CreateRegistryWithHandler(handler);
+        var subscription = CreateNoRetrySubscription();
+        subscription.ConsecutiveFailures = 4;
+        subscription.FirstFailureTime = DateTime.UtcNow.AddMinutes(-90);
+        subscription.LastFailureTime = DateTime.UtcNow.AddMinutes(-30);
+        registry.Register(subscription);
+
+        // Act
+        await registry.PublishEventAsync(new global::DotNetApiGateway.Integration.WebhookEvent { EventType = "user.created" });
+
+        // Assert
+        handler.CallCount.Should().Be(1);
+        subscription.Active.Should().BeTrue();
+        subscription.ConsecutiveFailures.Should().Be(1);
+        subscription.FirstFailureTime.Should().BeCloseTo(DateTime.UtcNow, TimeSpan.FromMinutes(1));
+    }
+
+    /// <summary>
+    /// Tests that a fifth failure landing within one hour of the streak's first failure disables the subscription
+    /// even when the earlier failures were recorded long before the publish.
+    /// </summary>
+    [Fact]
+    public async Task PublishEventAsync_FifthFailureWithinWindowOfStreakStart_DisablesSubscription()
+    {
+        // Arrange
+        var handler = new StubHttpMessageHandler { StatusCode = HttpStatusCode.InternalServerError };
+        var registry = CreateRegistryWithHandler(handler);
+        var subscription = CreateNoRetrySubscription();
+        subscription.ConsecutiveFailures = 4;
+        subscription.FirstFailureTime = DateTime.UtcNow.AddMinutes(-30);
+        subscription.LastFailureTime = DateTime.UtcNow.AddMinutes(-1);
+        registry.Register(subscription);
+
+        // Act
+        await registry.PublishEventAsync(new global::DotNetApiGateway.Integration.WebhookEvent { EventType = "user.created" });
+
+        // Assert
+        subscription.ConsecutiveFailures.Should().Be(5);
+        subscription.Active.Should().BeFalse();
+    }
+
+    /// <summary>
+    /// Tests that a successful delivery clears the failure streak, so earlier failures no longer count toward auto-disable.
+    /// </summary>
+    [Fact]
+    public async Task PublishEventAsync_SuccessAfterFailures_ClearsFailureStreak()
+    {
+        // Arrange
+        var handler = new StubHttpMessageHandler { StatusCode = HttpStatusCode.OK };
+        var registry = CreateRegistryWithHandler(handler);
+        var subscription = CreateNoRetrySubscription();
+        subscription.ConsecutiveFailures = 4;
+        subscription.FirstFailureTime = DateTime.UtcNow.AddMinutes(-5);
+        subscription.LastFailureTime = DateTime.UtcNow.AddMinutes(-1);
+        registry.Register(subscription);
+
+        // Act
+        await registry.PublishEventAsync(new global::DotNetApiGateway.Integration.WebhookEvent { EventType = "user.created" });
+
+        // Assert
+        handler.CallCount.Should().Be(1);
+        subscription.Active.Should().BeTrue();
+        subscription.ConsecutiveFailures.Should().Be(0);
+        subscription.FirstFailureTime.Should().BeNull();
+        subscription.LastFailureTime.Should().BeNull();
     }
 
     /// <summary>

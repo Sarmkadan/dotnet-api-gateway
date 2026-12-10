@@ -80,6 +80,10 @@ services.AddSingleton<GatewayManagementService>();
                 client.Timeout = TimeSpan.FromSeconds(options.DefaultTimeoutSeconds);
             });
 
+        // Webhook deliveries go through a pooled named client with a per-attempt ceiling.
+        services.AddHttpClient(WebhookRegistry.HttpClientName)
+            .ConfigureHttpClient(client => client.Timeout = TimeSpan.FromSeconds(30));
+
         // ExternalApiClient does the actual forwarding in the fallback endpoint;
         // per-request timeouts are handled there via CancellationTokenSource, so the
         // HttpClient itself gets a generous ceiling instead of the default 100s only.

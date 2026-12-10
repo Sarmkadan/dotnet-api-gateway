@@ -19,20 +19,34 @@ public sealed class WebhookRegistry
     private readonly ReaderWriterLockSlim _lock = new();
     private readonly ILogger<WebhookRegistry> _logger;
     private readonly WebhookCallbackUrlValidator _urlValidator;
+    private readonly IHttpClientFactory _httpClientFactory;
+
+    /// <summary>
+    /// Name of the <see cref="HttpClient"/> registered for webhook delivery.
+    /// </summary>
+    internal const string HttpClientName = "WebhookDelivery";
+
+    /// <summary>
+    /// Window within which consecutive failures must occur to auto-disable a subscription.
+    /// </summary>
+    private static readonly TimeSpan FailureWindow = TimeSpan.FromHours(1);
 
     /// <summary>
     /// Initializes a new instance of the <see cref="WebhookRegistry"/> class.
     /// </summary>
     /// <param name="logger">Logger used to record registration and delivery activity.</param>
     /// <param name="urlValidator">Validator used to re-check callback URLs against SSRF rules immediately before delivery.</param>
-    /// <exception cref="ArgumentNullException">Thrown if <paramref name="logger"/> or <paramref name="urlValidator"/> is null.</exception>
-    public WebhookRegistry(ILogger<WebhookRegistry> logger, WebhookCallbackUrlValidator urlValidator)
+    /// <param name="httpClientFactory">Factory supplying the pooled <see cref="HttpClient"/> named <c>WebhookDelivery</c> for outgoing deliveries.</param>
+    /// <exception cref="ArgumentNullException">Thrown if <paramref name="logger"/>, <paramref name="urlValidator"/> or <paramref name="httpClientFactory"/> is null.</exception>
+    public WebhookRegistry(ILogger<WebhookRegistry> logger, WebhookCallbackUrlValidator urlValidator, IHttpClientFactory httpClientFactory)
     {
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(urlValidator);
+        ArgumentNullException.ThrowIfNull(httpClientFactory);
 
         _logger = logger;
         _urlValidator = urlValidator;
+        _httpClientFactory = httpClientFactory;
     }
 
     /// <summary>
@@ -214,7 +228,7 @@ public sealed class WebhookRegistry
                     break; // Don't retry on URL validation failures
                 }
 
-                using var client = new HttpClient();
+                var client = _httpClientFactory.CreateClient(HttpClientName);
 
                 var json = System.Text.Json.JsonSerializer.Serialize(webhookEvent);
 
@@ -228,7 +242,7 @@ public sealed class WebhookRegistry
                     content.Headers.Add("X-Signature", signature);
                 }
 
-                var response = await client.PostAsync(subscription.CallbackUrl, content);
+                using var response = await client.PostAsync(subscription.CallbackUrl, content);
 
                 var responseTimeMs = (long)(DateTime.UtcNow - attemptStart).TotalMilliseconds;
 
@@ -236,10 +250,6 @@ public sealed class WebhookRegistry
                 {
                     _logger.LogInformation("Webhook delivered successfully: {SubscriptionId}", subscription.Id);
                     deliverySucceeded = true;
-
-                    // Reset failure count on success
-                    subscription.ConsecutiveFailures = 0;
-                    subscription.LastFailureTime = null;
                     break;
                 }
                 else
@@ -274,8 +284,9 @@ public sealed class WebhookRegistry
             // Delay before retry (exponential backoff) - but not after the last attempt
             if (attempt < subscription.RetryPolicy.MaxRetries)
             {
-                var delay = Math.Min(
-                    subscription.RetryPolicy.InitialDelayMs * (int)Math.Pow(2, attempt),
+                // Computed in double so large attempt counts saturate at MaxDelayMs instead of overflowing int.
+                var delay = (int)Math.Min(
+                    subscription.RetryPolicy.InitialDelayMs * Math.Pow(2, attempt),
                     subscription.RetryPolicy.MaxDelayMs
                 );
                 await Task.Delay(delay);
@@ -285,6 +296,12 @@ public sealed class WebhookRegistry
         // If delivery failed after all retries, add to dead-letter and track failures
         if (!deliverySucceeded && lastAttempt != null)
         {
+            var now = DateTime.UtcNow;
+            int deadLetterCount;
+            int consecutiveFailures;
+            bool autoDisable;
+
+            // Dead-letter and failure counters are shared by concurrent deliveries to the same subscription.
             lock (subscription.DeadLetterAttempts)
             {
                 subscription.DeadLetterAttempts.Add(lastAttempt);
@@ -294,31 +311,50 @@ public sealed class WebhookRegistry
                 {
                     subscription.DeadLetterAttempts.RemoveRange(0, subscription.DeadLetterAttempts.Count - 1000);
                 }
+
+                deadLetterCount = subscription.DeadLetterAttempts.Count;
+
+                // A streak starts at the first failure and ends once a failure lands outside the window
+                // measured from the streak's first failure; that failure starts a new streak.
+                var streakStart = subscription.FirstFailureTime;
+                if (streakStart is null || now - streakStart.Value >= FailureWindow)
+                {
+                    streakStart = now;
+                    subscription.FirstFailureTime = now;
+                    subscription.ConsecutiveFailures = 0;
+                }
+
+                subscription.ConsecutiveFailures++;
+                subscription.LastFailureTime = now;
+
+                consecutiveFailures = subscription.ConsecutiveFailures;
+
+                // Disable only after 5 consecutive failures, with the 5th landing within 1 hour of the streak's first failure.
+                autoDisable = consecutiveFailures >= 5 && now - streakStart.Value < FailureWindow;
+                if (autoDisable)
+                {
+                    subscription.Active = false;
+                }
             }
 
-            // Update failure tracking
-            subscription.ConsecutiveFailures++;
-            subscription.LastFailureTime = DateTime.UtcNow;
-
             _logger.LogError("Webhook delivery failed after {MaxRetries} retries: {SubscriptionId}. Dead-letter count: {DeadLetterCount}",
-                subscription.RetryPolicy.MaxRetries, subscription.Id, subscription.DeadLetterAttempts.Count);
+                subscription.RetryPolicy.MaxRetries, subscription.Id, deadLetterCount);
 
-            // Check if we should auto-disable the subscription due to consecutive failures
-            // Disable after 5 consecutive failures within 1 hour window
-            if (subscription.ConsecutiveFailures >= 5 &&
-                subscription.LastFailureTime.HasValue &&
-                DateTime.UtcNow - subscription.LastFailureTime.Value < TimeSpan.FromHours(1))
+            if (autoDisable)
             {
-                subscription.Active = false;
                 _logger.LogWarning("Webhook subscription auto-disabled due to {ConsecutiveFailures} consecutive failures: {SubscriptionId}",
-                    subscription.ConsecutiveFailures, subscription.Id);
+                    consecutiveFailures, subscription.Id);
             }
         }
         else if (deliverySucceeded)
         {
-            // Reset failure count on success
-            subscription.ConsecutiveFailures = 0;
-            subscription.LastFailureTime = null;
+            // Reset failure tracking on success
+            lock (subscription.DeadLetterAttempts)
+            {
+                subscription.ConsecutiveFailures = 0;
+                subscription.LastFailureTime = null;
+                subscription.FirstFailureTime = null;
+            }
         }
     }
 
@@ -384,6 +420,12 @@ public sealed class WebhookSubscription
     /// Gets or sets the timestamp of the last delivery failure for this subscription.
     /// </summary>
     public DateTime? LastFailureTime { get; set; }
+
+    /// <summary>
+    /// Gets or sets the UTC time of the first failure in the current failure streak, or null when no streak is active.
+    /// A streak is reset when a failure occurs one hour or more after this time.
+    /// </summary>
+    public DateTime? FirstFailureTime { get; set; }
 }
 
 /// <summary>
