@@ -55,7 +55,7 @@ public sealed class RateLimitingMiddleware
             }
 
             var policy = route.RateLimitPolicy;
-            var key = GenerateRateLimitKey(context, policy);
+            var key = GenerateRateLimitKey(context, route, policy);
 
             if (string.IsNullOrWhiteSpace(key))
             {
@@ -99,10 +99,9 @@ public sealed class RateLimitingMiddleware
             // Set response headers for allowed requests
             var allowedInfo = await rateLimitingService.GetRateLimitInfoAsync(key, policy);
 
-            // Standard headers (RFC 6585)
+            // Standard headers. Retry-After is only meaningful on rejected responses, so it is omitted here.
             context.Response.Headers["RateLimit-Limit"] = allowedInfo.Limit.ToString();
             context.Response.Headers["RateLimit-Remaining"] = allowedInfo.Remaining.ToString();
-            context.Response.Headers["Retry-After"] = allowedInfo.Reset.ToString();
 
             // Existing custom gateway headers (preserved for backward compatibility)
             context.Response.Headers[GatewayConstants.RateLimitHeader] = allowedInfo.Limit.ToString();
@@ -118,16 +117,27 @@ public sealed class RateLimitingMiddleware
         }
     }
 
-    private string GenerateRateLimitKey(HttpContext context, RateLimitPolicy policy)
+    private string GenerateRateLimitKey(HttpContext context, GatewayRoute route, RateLimitPolicy policy)
     {
-        return policy.KeyGenerator.ToLowerInvariant() switch
+        // Counters are scoped to the route so that routes with different policies never share a bucket.
+        var clientIp = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var key = policy.KeyGenerator.ToLowerInvariant() switch
         {
-            "clientip" => context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            "clientip" => clientIp,
             "authenticateduser" => context.User.Identity?.Name ?? "anonymous",
-            "routeid" => ((GatewayRoute)context.Items[GatewayConstants.GatewayRouteItemKey]!).Id,
-            var s when s.StartsWith("customheader:") => context.Request.Headers[s.Substring(13)].ToString(),
+            "routeid" => route.Id,
+            var s when s.StartsWith("customheader:") => ResolveCustomHeaderKey(context, s.Substring(13), clientIp),
             _ => "global" // Default fallback key
         };
+
+        return $"{route.Id}:{key}";
+    }
+
+    // A missing or empty header falls back to the client IP so that omitting the header cannot bypass limits.
+    private string ResolveCustomHeaderKey(HttpContext context, string headerName, string clientIp)
+    {
+        var value = context.Request.Headers[headerName].ToString();
+        return string.IsNullOrWhiteSpace(value) ? clientIp : value;
     }
 }
 
