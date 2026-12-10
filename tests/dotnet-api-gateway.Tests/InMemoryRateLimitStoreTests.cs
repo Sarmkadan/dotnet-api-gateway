@@ -21,6 +21,7 @@ namespace DotNetApiGateway.Tests.Repositories;
 public class InMemoryRateLimitStoreTests
 {
     private readonly Mock<ILogger<InMemoryRateLimitStore>> _loggerMock;
+    private readonly ManualTimeProvider _clock;
     private readonly InMemoryRateLimitStore _store;
     private readonly RateLimitPolicy _tokenBucketPolicy;
     private readonly RateLimitPolicy _fixedWindowPolicy;
@@ -34,7 +35,8 @@ public class InMemoryRateLimitStoreTests
     public InMemoryRateLimitStoreTests()
     {
         _loggerMock = new Mock<ILogger<InMemoryRateLimitStore>>();
-        _store = new InMemoryRateLimitStore(_loggerMock.Object);
+        _clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        _store = new InMemoryRateLimitStore(_loggerMock.Object, _clock);
 
         // Token Bucket policy: 10 requests per minute, burst size 10
         _tokenBucketPolicy = new RateLimitPolicy
@@ -159,10 +161,10 @@ public class InMemoryRateLimitStoreTests
 
         // Act - Wait for tokens to refill (simulate time passing)
         _loggerMock.Object.LogInformation(
-            "Waiting {DelayMs} ms for token refill on key {Key}",
+            "Advancing clock by {DelayMs} ms for token refill on key {Key}",
             1100,
             key);
-        await Task.Delay(1100); // Wait 1.1 seconds
+        _clock.Advance(TimeSpan.FromMilliseconds(1100)); // Advance 1.1 seconds
 
         // Assert - Should have 1 token refilled
         var result = await _store.IsRequestAllowedAsync(key, policy);
@@ -308,10 +310,10 @@ public class InMemoryRateLimitStoreTests
 
         // Act - Wait for window to reset (61 seconds for minute window)
         _loggerMock.Object.LogInformation(
-            "Waiting {DelayMs} ms for fixed window reset on key {Key}",
+            "Advancing clock by {DelayMs} ms for fixed window reset on key {Key}",
             61000,
             key);
-        await Task.Delay(61000);
+        _clock.Advance(TimeSpan.FromSeconds(61));
 
         // Assert - Should be able to make requests again
         var result = await _store.IsRequestAllowedAsync(key, _fixedWindowPolicy);
@@ -457,10 +459,10 @@ public class InMemoryRateLimitStoreTests
 
         // Wait for oldest request to expire (61 seconds)
         _loggerMock.Object.LogInformation(
-            "Waiting {DelayMs} ms for oldest request to expire on key {Key}",
+            "Advancing clock by {DelayMs} ms for oldest request to expire on key {Key}",
             61000,
             key);
-        await Task.Delay(61000);
+        _clock.Advance(TimeSpan.FromSeconds(61));
 
         // Act - Should be able to make another request
         var result = await _store.IsRequestAllowedAsync(key, _slidingWindowPolicy);
@@ -747,7 +749,8 @@ public class InMemoryRateLimitStoreTests
             key2,
             RateLimitStrategy.TokenBucket);
 
-        for (int i = 0; i < 5; i++)
+        // Exhaust the full burst (10) for both keys
+        for (int i = 0; i < 10; i++)
         {
             await _store.IsRequestAllowedAsync(key1, _tokenBucketPolicy);
             await _store.IsRequestAllowedAsync(key2, _tokenBucketPolicy);
@@ -758,7 +761,7 @@ public class InMemoryRateLimitStoreTests
             "Exercising throttled path for keys {Key1} and {Key2}: burst size {BurstSize} exhausted before reset",
             key1,
             key2,
-            5);
+            10);
         var result1 = await _store.IsRequestAllowedAsync(key1, _tokenBucketPolicy);
         var result2 = await _store.IsRequestAllowedAsync(key2, _tokenBucketPolicy);
         result1.Should().BeFalse("Key1 should be blocked before reset");
@@ -859,10 +862,10 @@ public class InMemoryRateLimitStoreTests
 
         // Wait for partial refill (2.5 seconds worth)
         _loggerMock.Object.LogInformation(
-            "Waiting {DelayMs} ms for partial token refill on key {Key}",
+            "Advancing clock by {DelayMs} ms for partial token refill on key {Key}",
             2500,
             key);
-        await Task.Delay(2500);
+        _clock.Advance(TimeSpan.FromMilliseconds(2500));
 
         // Act - Should have refilled ~2.5 tokens, so ~7.5 total (capped at 10)
         var result = await _store.IsRequestAllowedAsync(key, policy);
@@ -902,10 +905,10 @@ public class InMemoryRateLimitStoreTests
 
         // Wait for window to advance
         _loggerMock.Object.LogInformation(
-            "Waiting {DelayMs} ms for fixed window boundary to advance on key {Key}",
+            "Advancing clock by {DelayMs} ms for fixed window boundary to advance on key {Key}",
             61000,
             key);
-        await Task.Delay(61000);
+        _clock.Advance(TimeSpan.FromSeconds(61));
 
         // Make more requests
         for (int i = 0; i < 3; i++)
@@ -924,5 +927,23 @@ public class InMemoryRateLimitStoreTests
             nameof(FixedWindow_WindowBoundary_CorrectlyCalculated),
             entry1?.Count,
             entry2.Count);
+    }
+
+    /// <summary>
+    /// A clock that only moves when the test advances it, so window and refill
+    /// behaviour can be exercised without real waiting.
+    /// </summary>
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private DateTimeOffset _now;
+
+        public ManualTimeProvider(DateTimeOffset start)
+        {
+            _now = start;
+        }
+
+        public override DateTimeOffset GetUtcNow() => _now;
+
+        public void Advance(TimeSpan by) => _now = _now.Add(by);
     }
 }

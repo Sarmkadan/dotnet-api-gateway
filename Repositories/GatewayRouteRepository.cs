@@ -86,12 +86,14 @@ public class GatewayRouteRepository : IRepository<GatewayRoute>
         {
             _routes[entity.Id] = entity;
             RecompileRouteTable();
-            return entity;
         }
         finally
         {
             _lock.ExitWriteLock();
         }
+
+        _changeTokenSource.SignalChange();
+        return entity;
     }
 
     public async Task<GatewayRoute> UpdateAsync(GatewayRoute entity)
@@ -109,32 +111,41 @@ public class GatewayRouteRepository : IRepository<GatewayRoute>
 
             _routes[entity.Id] = entity;
             RecompileRouteTable();
-            return entity;
         }
         finally
         {
             _lock.ExitWriteLock();
         }
+
+        _changeTokenSource.SignalChange();
+        return entity;
     }
 
     public async Task<bool> DeleteAsync(string id)
     {
         ArgumentException.ThrowIfNullOrEmpty(id);
 
+        bool removed;
         _lock.EnterWriteLock();
         try
         {
-            var removed = _routes.Remove(id);
+            removed = _routes.Remove(id);
             if (removed)
             {
                 RecompileRouteTable();
             }
-            return removed;
         }
         finally
         {
             _lock.ExitWriteLock();
         }
+
+        if (removed)
+        {
+            _changeTokenSource.SignalChange();
+        }
+
+        return removed;
     }
 
     public async Task<bool> ExistsAsync(string id)
@@ -203,6 +214,8 @@ public class GatewayRouteRepository : IRepository<GatewayRoute>
         {
             _lock.ExitWriteLock();
         }
+
+        _changeTokenSource.SignalChange();
     }
 
     public Task<int> GetCountAsync()
@@ -213,22 +226,14 @@ public class GatewayRouteRepository : IRepository<GatewayRoute>
     }
 
     /// <summary>
-    /// Forces recompilation of the route table and signals any change tokens.
-    /// This should be called after any route modification.
+    /// Forces recompilation of the route table after a route modification.
+    /// Callers must hold the write lock and signal change tokens only after releasing it,
+    /// because change callbacks read <see cref="CompiledRouteTable"/> which takes the read lock.
     /// </summary>
     private void RecompileRouteTable()
     {
-        _lock.EnterReadLock();
-        try
-        {
-            var activeRoutes = _routes.Values.Where(r => r.IsActive).ToList();
-            _compiledRouteTable = new CompiledRouteTable(activeRoutes, ++_version);
-            _changeTokenSource.SignalChange();
-        }
-        finally
-        {
-            _lock.ExitReadLock();
-        }
+        var activeRoutes = _routes.Values.Where(r => r.IsActive).ToList();
+        _compiledRouteTable = new CompiledRouteTable(activeRoutes, ++_version);
     }
 
     /// <summary>

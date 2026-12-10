@@ -88,7 +88,6 @@ public class WebhookManagementController : ControllerBase
     /// </summary>
     /// <param name="request">The webhook subscription creation request.</param>
     /// <returns>A response indicating the result of the subscription creation.</returns>
-    /// <exception cref="ArgumentNullException">Thrown if <paramref name="request"/> is null.</exception>
     /// <response code="201">Returns the newly created webhook subscription</response>
     /// <response code="400">If the request is invalid</response>
     /// <response code="422">If the callback URL is rejected by security validation</response>
@@ -98,7 +97,6 @@ public class WebhookManagementController : ControllerBase
     [ProducesResponseType(StatusCodes.Status422UnprocessableEntity)]
     public async Task<IActionResult> CreateWebhookSubscription([FromBody] CreateWebhookSubscriptionRequest request)
     {
-        ArgumentNullException.ThrowIfNull(request);
         if (request is null || string.IsNullOrWhiteSpace(request.CallbackUrl))
             return FormatError(new { error = "Callback URL required" });
 

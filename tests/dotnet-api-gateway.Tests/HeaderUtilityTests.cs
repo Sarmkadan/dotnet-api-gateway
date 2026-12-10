@@ -16,16 +16,16 @@ using Xunit;
 public sealed class HeaderUtilityTests
 {
     /// <summary>
-    /// Tests that GetHeader returns null when headers is null.
+    /// Tests that GetHeader throws ArgumentNullException when headers is null.
     /// </summary>
     [Fact]
-    public void GetHeader_NullHeaders_ReturnsNull()
+    public void GetHeader_NullHeaders_ThrowsArgumentNullException()
     {
         // Arrange / Act
-        var result = HeaderUtility.GetHeader(null!, "Content-Type");
+        Action act = () => HeaderUtility.GetHeader(null!, "Content-Type");
 
         // Assert
-        result.Should().BeNull();
+        act.Should().Throw<ArgumentNullException>();
     }
 
     /// <summary>

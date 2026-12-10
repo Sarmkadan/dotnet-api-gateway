@@ -66,19 +66,19 @@ public class CryptoUtilityTests
         }
 
         /// <summary>
-        /// Verifies that GenerateSha256Hash returns an empty string when given a null string input.
+        /// Verifies that GenerateSha256Hash throws ArgumentNullException when given a null string input.
         /// </summary>
         [Fact]
-        public void GenerateSha256Hash_WithNullString_ReturnsEmptyString()
+        public void GenerateSha256Hash_WithNullString_ThrowsArgumentNullException()
         {
             // Arrange
             string? input = null;
 
             // Act
-            var result = CryptoUtility.GenerateSha256Hash(input);
+            Action act = () => CryptoUtility.GenerateSha256Hash(input);
 
             // Assert
-            result.Should().BeEmpty("null string input should return empty string");
+            act.Should().Throw<ArgumentNullException>("null string input should throw ArgumentNullException");
         }
 
         /// <summary>
@@ -115,19 +115,19 @@ public class CryptoUtilityTests
         }
 
         /// <summary>
-        /// Verifies that GenerateSha256Hash returns an empty string when given a null byte array input.
+        /// Verifies that GenerateSha256Hash throws ArgumentNullException when given a null byte array input.
         /// </summary>
         [Fact]
-        public void GenerateSha256Hash_WithNullByteArray_ReturnsEmptyString()
+        public void GenerateSha256Hash_WithNullByteArray_ThrowsArgumentNullException()
         {
             // Arrange
             byte[]? input = null;
 
             // Act
-            var result = CryptoUtility.GenerateSha256Hash(input);
+            Action act = () => CryptoUtility.GenerateSha256Hash(input);
 
             // Assert
-            result.Should().BeEmpty("null byte array input should return empty string");
+            act.Should().Throw<ArgumentNullException>("null byte array input should throw ArgumentNullException");
         }
 
         /// <summary>
@@ -208,20 +208,20 @@ public class CryptoUtilityTests
         }
 
         /// <summary>
-        /// Verifies that GenerateHmacSha256 returns an empty string when given null data.
+        /// Verifies that GenerateHmacSha256 throws ArgumentNullException when given null data.
         /// </summary>
         [Fact]
-        public void GenerateHmacSha256_WithNullData_ReturnsEmptyString()
+        public void GenerateHmacSha256_WithNullData_ThrowsArgumentNullException()
         {
             // Arrange
             string? data = null;
             var secret = "secret key";
 
             // Act
-            var result = CryptoUtility.GenerateHmacSha256(data, secret);
+            Action act = () => CryptoUtility.GenerateHmacSha256(data, secret);
 
             // Assert
-            result.Should().BeEmpty("null data should return empty string");
+            act.Should().Throw<ArgumentNullException>("null data should throw ArgumentNullException");
         }
 
         /// <summary>
@@ -242,20 +242,20 @@ public class CryptoUtilityTests
         }
 
         /// <summary>
-        /// Verifies that GenerateHmacSha256 returns an empty string when given a null secret.
+        /// Verifies that GenerateHmacSha256 throws ArgumentNullException when given a null secret.
         /// </summary>
         [Fact]
-        public void GenerateHmacSha256_WithNullSecret_ReturnsEmptyString()
+        public void GenerateHmacSha256_WithNullSecret_ThrowsArgumentNullException()
         {
             // Arrange
             var data = "test data";
             string? secret = null;
 
             // Act
-            var result = CryptoUtility.GenerateHmacSha256(data, secret);
+            Action act = () => CryptoUtility.GenerateHmacSha256(data, secret);
 
             // Assert
-            result.Should().BeEmpty("null secret should return empty string");
+            act.Should().Throw<ArgumentNullException>("null secret should throw ArgumentNullException");
         }
 
         /// <summary>
@@ -357,10 +357,10 @@ public class CryptoUtilityTests
         }
 
         /// <summary>
-        /// Verifies that VerifyHmacSha256 returns false when given null data.
+        /// Verifies that VerifyHmacSha256 throws ArgumentNullException when given null data.
         /// </summary>
         [Fact]
-        public void VerifyHmacSha256_WithNullData_ReturnsFalse()
+        public void VerifyHmacSha256_WithNullData_ThrowsArgumentNullException()
         {
             // Arrange
             string? data = null;
@@ -368,10 +368,10 @@ public class CryptoUtilityTests
             var secret = "secret";
 
             // Act
-            var result = CryptoUtility.VerifyHmacSha256(data, signature, secret);
+            Action act = () => CryptoUtility.VerifyHmacSha256(data, signature, secret);
 
             // Assert
-            result.Should().BeFalse("null data should return false");
+            act.Should().Throw<ArgumentNullException>("null data should throw ArgumentNullException");
         }
 
         /// <summary>
@@ -393,10 +393,10 @@ public class CryptoUtilityTests
         }
 
         /// <summary>
-        /// Verifies that VerifyHmacSha256 returns false when given a null signature.
+        /// Verifies that VerifyHmacSha256 throws ArgumentNullException when given a null signature.
         /// </summary>
         [Fact]
-        public void VerifyHmacSha256_WithNullSignature_ReturnsFalse()
+        public void VerifyHmacSha256_WithNullSignature_ThrowsArgumentNullException()
         {
             // Arrange
             var data = "data";
@@ -404,10 +404,10 @@ public class CryptoUtilityTests
             var secret = "secret";
 
             // Act
-            var result = CryptoUtility.VerifyHmacSha256(data, signature, secret);
+            Action act = () => CryptoUtility.VerifyHmacSha256(data, signature, secret);
 
             // Assert
-            result.Should().BeFalse("null signature should return false");
+            act.Should().Throw<ArgumentNullException>("null signature should throw ArgumentNullException");
         }
 
         /// <summary>
@@ -429,10 +429,10 @@ public class CryptoUtilityTests
         }
 
         /// <summary>
-        /// Verifies that VerifyHmacSha256 returns false when given a null secret.
+        /// Verifies that VerifyHmacSha256 throws ArgumentNullException when given a null secret.
         /// </summary>
         [Fact]
-        public void VerifyHmacSha256_WithNullSecret_ReturnsFalse()
+        public void VerifyHmacSha256_WithNullSecret_ThrowsArgumentNullException()
         {
             // Arrange
             var data = "data";
@@ -440,10 +440,10 @@ public class CryptoUtilityTests
             string? secret = null;
 
             // Act
-            var result = CryptoUtility.VerifyHmacSha256(data, signature, secret);
+            Action act = () => CryptoUtility.VerifyHmacSha256(data, signature, secret);
 
             // Assert
-            result.Should().BeFalse("null secret should return false");
+            act.Should().Throw<ArgumentNullException>("null secret should throw ArgumentNullException");
         }
 
         /// <summary>

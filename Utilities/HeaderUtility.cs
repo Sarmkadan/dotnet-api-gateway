@@ -22,7 +22,6 @@ public static class HeaderUtility
     public static string? GetHeader(IHeaderDictionary headers, string headerName)
     {
         ArgumentNullException.ThrowIfNull(headers);
-        ArgumentException.ThrowIfNullOrEmpty(headerName);
 
         var header = headers.FirstOrDefault(h => h.Key.Equals(headerName, StringComparison.OrdinalIgnoreCase));
         var value = header.Value.ToString();

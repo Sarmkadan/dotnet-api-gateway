@@ -20,7 +20,7 @@ namespace DotNetApiGateway.Tests;
 public class WebhookManagementControllerTests
 {
     private readonly Mock<ILogger<WebhookManagementController>> _loggerMock;
-    private readonly Mock<WebhookRegistry> _registryMock;
+    private readonly WebhookRegistry _registry;
     private readonly WebhookCallbackUrlValidator _urlValidator;
     private readonly WebhookManagementController _controller;
 
@@ -34,8 +34,8 @@ public class WebhookManagementControllerTests
         _urlValidator = new WebhookCallbackUrlValidator(
             Options.Create(new WebhookSecurityOptions()),
             new Mock<ILogger<WebhookCallbackUrlValidator>>().Object);
-        _registryMock = new Mock<WebhookRegistry>(new Mock<ILogger<WebhookRegistry>>().Object, _urlValidator);
-        _controller = new WebhookManagementController(_registryMock.Object, _urlValidator, _loggerMock.Object);
+        _registry = new WebhookRegistry(new Mock<ILogger<WebhookRegistry>>().Object, _urlValidator);
+        _controller = new WebhookManagementController(_registry, _urlValidator, _loggerMock.Object);
     }
 
     private void SetAcceptHeader(string? value)
@@ -73,9 +73,9 @@ public class WebhookManagementControllerTests
         SetAcceptHeader(null);
         var result = await _controller.CreateWebhookSubscription(null);
         var badResult = Assert.IsType<BadRequestObjectResult>(result);
-        var errorObj = badResult.Value as IDictionary<string, object>;
-        Assert.NotNull(errorObj);
-        Assert.True(errorObj.ContainsKey("error"));
+        Assert.NotNull(badResult.Value);
+        var json = System.Text.Json.JsonSerializer.Serialize(badResult.Value);
+        Assert.Contains("\"error\"", json);
         _loggerMock.Object.LogInformation("Test {MethodName} completed", nameof(CreateWebhookSubscription_InvalidRequest_ReturnsJsonWhenNoAcceptHeader));
     }
 }

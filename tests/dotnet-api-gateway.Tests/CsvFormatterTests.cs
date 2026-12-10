@@ -39,13 +39,13 @@ public class CsvFormatterTests
     public override string ToString() => $"CsvFormatterTests {{ Id = {Id}, Name = {Name}, Age = {Age}, Description = {Description}, Value = {Value} }}";
 
     [Fact]
-    public void FormatCsv_WithNullCollection_ReturnsEmptyString()
+    public void FormatCsv_WithNullCollection_ThrowsArgumentNullException()
     {
         // Act
-        var result = CsvFormatter.FormatCsv<object>(null!);
+        Action act = () => CsvFormatter.FormatCsv<object>(null!);
 
         // Assert
-        result.Should().BeEmpty();
+        act.Should().Throw<ArgumentNullException>();
     }
 
     [Fact]

@@ -143,7 +143,8 @@ public class RetryPolicyTests
             maxRetries: 3,
             initialDelayMs: 10,
             maxDelayMs: 100,
-            backoffMultiplier: 2.0);
+            backoffMultiplier: 2.0,
+            logger: _mockLogger.Object);
 
         var handler = new CountingMockHttpMessageHandler(
             // Always return 500 to trigger retries
@@ -192,17 +193,19 @@ public class RetryPolicyTests
 
         var request = new HttpRequestMessage(System.Net.Http.HttpMethod.Get, "http://test.com");
 
-        // Act
-        Func<Task> act = async () => await _retryPolicy.ExecuteAsync(httpClient, request);
+        // Act - cancel while the first attempt is still in flight
+        cts.CancelAfter(50);
+        Func<Task> act = async () => await _retryPolicy.ExecuteAsync(httpClient, request, cancellationToken: cts.Token);
 
         // Assert
         await act.Should().ThrowAsync<TaskCanceledException>();
+        // An external cancellation is not a timeout: it must be logged as such and not retried.
         _mockLogger.Verify(
             x => x.Log(
-                LogLevel.Warning,
+                LogLevel.Debug,
                 It.IsAny<EventId>(),
-                It.Is<It.IsAnyType>((v, t) => v.ToString()!.Contains("Request timeout")),
-                null,
+                It.Is<It.IsAnyType>((v, t) => v.ToString()!.Contains("Request cancelled externally")),
+                It.IsAny<Exception?>(),
                 It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
             Times.AtLeastOnce);
 

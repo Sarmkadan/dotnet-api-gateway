@@ -191,10 +191,9 @@ public sealed class WebhookRegistryTests
     }
 
     /// <summary>
-    /// Tests that unregistering with null or empty subscriptionId does nothing.
+    /// Tests that unregistering with an empty or whitespace subscriptionId does nothing.
     /// </summary>
     [Theory]
-    [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
     public void Unregister_InvalidSubscriptionId_DoesNothing(string? subscriptionId)
@@ -217,6 +216,19 @@ public sealed class WebhookRegistryTests
         allSubscriptions.Should().HaveCount(1);
 
         _mockLogger.Object.LogWarning("Exiting {TestMethod} with SubscriptionId={SubscriptionId}", nameof(Unregister_InvalidSubscriptionId_DoesNothing), subscriptionId);
+    }
+
+    /// <summary>
+    /// Tests that unregistering with a null subscriptionId throws ArgumentNullException.
+    /// </summary>
+    [Fact]
+    public void Unregister_NullSubscriptionId_ThrowsArgumentNullException()
+    {
+        // Act
+        Action act = () => _registry.Unregister(null!);
+
+        // Assert
+        act.Should().Throw<ArgumentNullException>();
     }
 
     /// <summary>
@@ -332,10 +344,9 @@ public sealed class WebhookRegistryTests
     }
 
     /// <summary>
-    /// Tests that GetSubscriptionsForEvent returns empty list for null or empty event type.
+    /// Tests that GetSubscriptionsForEvent returns empty list for an empty or whitespace event type.
     /// </summary>
     [Theory]
-    [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
     public void GetSubscriptionsForEvent_InvalidEventType_ReturnsEmptyList(string? eventType)
@@ -357,6 +368,19 @@ public sealed class WebhookRegistryTests
         result.Should().BeEmpty();
 
         _mockLogger.Object.LogWarning("Exiting {TestMethod} with EventType={EventType}", nameof(GetSubscriptionsForEvent_InvalidEventType_ReturnsEmptyList), eventType);
+    }
+
+    /// <summary>
+    /// Tests that GetSubscriptionsForEvent throws ArgumentNullException for a null event type.
+    /// </summary>
+    [Fact]
+    public void GetSubscriptionsForEvent_NullEventType_ThrowsArgumentNullException()
+    {
+        // Act
+        Action act = () => _registry.GetSubscriptionsForEvent(null!);
+
+        // Assert
+        act.Should().Throw<ArgumentNullException>();
     }
 
     /// <summary>

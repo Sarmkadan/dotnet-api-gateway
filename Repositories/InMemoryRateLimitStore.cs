@@ -18,15 +18,28 @@ public sealed class InMemoryRateLimitStore : IRateLimitStore
     private readonly ConcurrentDictionary<string, RateLimitEntry> _storage = new();
     private readonly ConcurrentDictionary<string, Queue<DateTime>> _slidingWindows = new();
     private readonly ILogger<InMemoryRateLimitStore> _logger;
+    private readonly TimeProvider _timeProvider;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="InMemoryRateLimitStore"/> class.
     /// </summary>
     /// <param name="logger">The logger used for logging rate limit events.</param>
     public InMemoryRateLimitStore(ILogger<InMemoryRateLimitStore> logger)
+        : this(logger, TimeProvider.System)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="InMemoryRateLimitStore"/> class with an explicit clock.
+    /// </summary>
+    /// <param name="logger">The logger used for logging rate limit events.</param>
+    /// <param name="timeProvider">The clock used for window boundaries and token refill.</param>
+    public InMemoryRateLimitStore(ILogger<InMemoryRateLimitStore> logger, TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(timeProvider);
         _logger = logger;
+        _timeProvider = timeProvider;
     }
 
     /// <summary>
@@ -39,7 +52,7 @@ public sealed class InMemoryRateLimitStore : IRateLimitStore
     {
         ArgumentException.ThrowIfNullOrEmpty(key);
         ArgumentNullException.ThrowIfNull(policy);
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         // A token bucket must start full, otherwise the very first request is denied.
         var entry = _storage.GetOrAdd(key, _ => new RateLimitEntry { Key = key, LastRequest = now, Tokens = policy.BurstSize });
 
@@ -96,6 +109,7 @@ public sealed class InMemoryRateLimitStore : IRateLimitStore
                 // Advance the refill anchor even when the request is denied; otherwise
                 // repeated denied requests re-credit the same elapsed interval.
                 entry.LastRequest = now;
+                entry.Count++;
 
                 if (entry.Tokens >= 1)
                 {
@@ -114,7 +128,7 @@ public sealed class InMemoryRateLimitStore : IRateLimitStore
         ArgumentException.ThrowIfNullOrEmpty(key);
         ArgumentNullException.ThrowIfNull(policy);
         _storage.TryGetValue(key, out var entry);
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
 
         if (entry is null)
         {

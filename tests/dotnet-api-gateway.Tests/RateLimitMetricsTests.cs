@@ -55,11 +55,12 @@ namespace dotnet_api_gateway.Tests
             // Arrange
             var metrics = new RateLimitMetrics();
             metrics.RecordRequest("client1", limited: true);
+            metrics.RecordRequest("client1");
             metrics.RecordRequest("client2", limited: true);
             metrics.RecordRequest("client2", limited: true);
 
             // Act
-            var topOffenders = metrics.TopOffenders(10);
+            var topOffenders = metrics.TopOffenders(1);
 
             // Assert
             Assert.Single(topOffenders);

@@ -132,9 +132,9 @@ public static class CsvFormatter
             return string.Empty;
         }
 
-        // Handle empty string
+        // Empty values are written as a quoted empty field.
         if (value.Length == 0)
-            return string.Empty;
+            return "\"\"";
 
         // Check if value needs quoting according to RFC 4180
         // A field containing line breaks (CRLF), double quotes, or commas should be quoted

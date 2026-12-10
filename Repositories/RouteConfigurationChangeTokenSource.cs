@@ -51,13 +51,18 @@ public sealed class RouteConfigurationChangeTokenSource : IChangeToken
     /// </summary>
     public void SignalChange()
     {
+        CancellationTokenSource previous;
         lock (_lock)
         {
             _changeCount++;
-            _cts.Cancel();
-            _cts.Dispose();
+            previous = _cts;
+            // Swap in a fresh token before cancelling: callbacks run synchronously during Cancel
+            // and may re-register, which must observe an unsignalled token.
             _cts = new CancellationTokenSource();
         }
+
+        previous.Cancel();
+        previous.Dispose();
     }
 
     /// <summary>

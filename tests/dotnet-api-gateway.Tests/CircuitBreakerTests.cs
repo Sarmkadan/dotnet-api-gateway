@@ -591,7 +591,7 @@ public sealed class CircuitBreakerServiceTests
     {
         // Arrange
         var serviceName = "test-service";
-        var policy = new CircuitBreakerPolicy { FailureThreshold = 1, Enabled = true };
+        var policy = new CircuitBreakerPolicy { FailureThreshold = 1, TimeoutSeconds = 1, Enabled = true };
 
         // Trigger circuit to open
         await _service.RecordFailureAsync(serviceName, "Test error", policy);
@@ -1007,7 +1007,7 @@ public sealed class CircuitBreakerServiceTests
         exception!.ServiceName.Should().Be(serviceName);
         exception.RetryAfterSeconds.Should().BeGreaterThan(0);
         exception.Message.Should().Contain(serviceName);
-        exception.Message.Should().Contain("CIRCUIT_BREAKER_OPEN");
+        exception.ErrorCode.Should().Be("CIRCUIT_BREAKER_OPEN");
         _loggerMock.Object.LogInformation(
             "CircuitBreakerException details: ServiceName={ServiceName}, RetryAfterSeconds={RetryAfterSeconds}",
             exception.ServiceName, exception.RetryAfterSeconds);

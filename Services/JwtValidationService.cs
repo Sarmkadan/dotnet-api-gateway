@@ -23,7 +23,7 @@ public sealed class JwtValidationService
 
     public async Task<ClientIdentity> ValidateTokenAsync(string token, AuthenticationPolicy policy)
     {
-        ArgumentException.ThrowIfNullOrEmpty(token);
+        ArgumentNullException.ThrowIfNull(token);
         ArgumentNullException.ThrowIfNull(policy);
 
         if (!policy.Enabled || policy.Type != AuthenticationType.Bearer)

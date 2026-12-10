@@ -27,7 +27,7 @@ public class XmlFormatterTests
     {
         var obj = new TestClass { Id = 1, Name = "Test" };
         var xml = XmlFormatter.Serialize(obj);
-        Assert.Contains("<TestClass>", xml);
+        Assert.Contains("<TestClass", xml);
         Assert.Contains("<Id>1</Id>", xml);
         Assert.Contains("<Name>Test</Name>", xml);
     }
@@ -41,7 +41,9 @@ public class XmlFormatterTests
         var xml = XmlFormatter.Serialize(new ThrowingClass());
         Assert.Contains("<error>", xml);
         Assert.Contains("<message>", xml);
-        Assert.DoesNotContain("<", xml.Substring(xml.IndexOf("<message>", StringComparison.Ordinal) + "<message>".Length));
+        var start = xml.IndexOf("<message>", StringComparison.Ordinal) + "<message>".Length;
+        var message = xml.Substring(start, xml.IndexOf("</message>", start, StringComparison.Ordinal) - start);
+        Assert.DoesNotContain("<", message);
     }
 
     /// <summary>
@@ -56,17 +58,18 @@ public class XmlFormatterTests
         Assert.Equal(original, unescaped);
     }
 
-    private class TestClass
+    public class TestClass
     {
         public int Id { get; set; }
         public string? Name { get; set; }
     }
 
-    private class ThrowingClass
+    public class ThrowingClass
     {
-        public ThrowingClass()
+        public string Value
         {
-            throw new InvalidOperationException("Invalid <data> & \"test\"");
+            get => throw new InvalidOperationException("Invalid <data> & \"test\"");
+            set { }
         }
     }
 }

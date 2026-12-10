@@ -18,6 +18,7 @@ public class RequestCoalescingService : IDisposable
     private readonly ConcurrentDictionary<string, CoalescedEntry> _inFlight = new();
     private readonly ILogger<RequestCoalescingService> _logger;
     private readonly Timer _cleanupTimer;
+    private readonly CancellationTokenSource _disposeCts = new();
 
     private static readonly TimeSpan StaleEntryThreshold = TimeSpan.FromMinutes(2);
 
@@ -58,6 +59,10 @@ public class RequestCoalescingService : IDisposable
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(fetchFunc);
 
+        // Disabled policies and non-coalescible methods bypass coalescing entirely.
+        if (!IsKeyCoalescible(key, policy))
+            return await fetchFunc(cancellationToken);
+
         var candidate = new CoalescedEntry();
 
         if (_inFlight.TryAdd(key, candidate))
@@ -97,6 +102,22 @@ public class RequestCoalescingService : IDisposable
         return await fetchFunc(cancellationToken);
     }
 
+    /// <summary>
+    /// Keys have the form <c>METHOD:path[?query]</c>, optionally prefixed with a
+    /// namespace segment. A key is coalescible when one of its segments names a
+    /// coalescible HTTP method under an enabled policy.
+    /// </summary>
+    private static bool IsKeyCoalescible(string key, RequestCoalescingPolicy policy)
+    {
+        foreach (var segment in key.Split(':'))
+        {
+            if (segment.Length > 0 && policy.IsCoalescible(segment))
+                return true;
+        }
+
+        return false;
+    }
+
     private async Task<byte[]?> ExecuteAsLeaderAsync(
         string key,
         CoalescedEntry entry,
@@ -106,9 +127,17 @@ public class RequestCoalescingService : IDisposable
         _logger.LogDebug("Leading coalesced request for key '{Key}'", key);
         try
         {
-            var result = await fetchFunc(cancellationToken);
+            // The leader must also observe disposal: fetchFunc may ignore cancellationToken,
+            // and followers are already failed by Dispose().
+            var result = await fetchFunc(cancellationToken).WaitAsync(_disposeCts.Token);
             entry.Tcs.TrySetResult(result);
             return result;
+        }
+        catch (OperationCanceledException) when (_disposeCts.IsCancellationRequested)
+        {
+            var disposed = new ObjectDisposedException(nameof(RequestCoalescingService));
+            entry.Tcs.TrySetException(disposed);
+            throw disposed;
         }
         catch (OperationCanceledException ex)
         {
@@ -152,6 +181,7 @@ public class RequestCoalescingService : IDisposable
     public void Dispose()
     {
         _cleanupTimer.Dispose();
+        _disposeCts.Cancel();
 
         foreach (var entry in _inFlight.Values)
             entry.Tcs.TrySetException(new ObjectDisposedException(nameof(RequestCoalescingService)));

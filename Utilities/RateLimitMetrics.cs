@@ -198,16 +198,9 @@ public sealed class RateLimitMetrics
     /// </summary>
     public string ToSummary()
     {
-        _lock.EnterReadLock();
-        try
-        {
-            var overallMetrics = GetOverallMetrics();
-            return $"Total Clients: {overallMetrics.TotalClients}, Total Requests: {overallMetrics.TotalRequests}, Total Limited Requests: {overallMetrics.TotalLimitedRequests}, Average Requests Per Client: {overallMetrics.AverageRequestsPerClient}";
-        }
-        finally
-        {
-            _lock.ExitReadLock();
-        }
+        // GetOverallMetrics takes the read lock itself; nesting it here would be a recursive read acquisition.
+        var overallMetrics = GetOverallMetrics();
+        return $"Total Clients: {overallMetrics.TotalClients}, Total Requests: {overallMetrics.TotalRequests}, Total Limited Requests: {overallMetrics.TotalLimitedRequests}, Average Requests Per Client: {overallMetrics.AverageRequestsPerClient}";
     }
 
     /// <summary>

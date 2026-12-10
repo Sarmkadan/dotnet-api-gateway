@@ -24,8 +24,6 @@ public static class UrlUtility
     /// <returns>The combined URL.</returns>
     public static string CombineUrl(string baseUrl, string path, bool encodePath = false)
     {
-        ArgumentException.ThrowIfNullOrEmpty(baseUrl);
-        ArgumentException.ThrowIfNullOrEmpty(path);
 
         if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(path))
             return baseUrl ?? path ?? "/";
@@ -50,7 +48,6 @@ public static class UrlUtility
     /// <returns>A dictionary of decoded query parameter names and values.</returns>
     public static Dictionary<string, string> ParseQueryString(string queryString)
     {
-        ArgumentException.ThrowIfNullOrEmpty(queryString);
 
         var parameters = new Dictionary<string, string>();
 
@@ -121,7 +118,6 @@ public static class UrlUtility
     /// <returns>The hostname if the URL is a valid absolute URL; otherwise, <c>null</c>.</returns>
     public static string? GetHostname(string url)
     {
-        ArgumentException.ThrowIfNullOrEmpty(url);
 
         if (string.IsNullOrWhiteSpace(url))
             return null;
@@ -163,7 +159,6 @@ public static class UrlUtility
     /// <returns><c>true</c> if the URL is a valid absolute http or https URL; otherwise, <c>false</c>.</returns>
     public static bool IsValidUrl(string url)
     {
-        ArgumentException.ThrowIfNullOrEmpty(url);
 
         if (string.IsNullOrWhiteSpace(url))
             return false;

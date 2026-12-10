@@ -25,7 +25,7 @@ public static class ValidationUtility
     /// </summary>
     public static bool IsValidEmail(string email)
     {
-        ArgumentException.ThrowIfNullOrEmpty(email);
+        ArgumentNullException.ThrowIfNull(email);
         return !string.IsNullOrWhiteSpace(email) && EmailRegex.IsMatch(email);
     }
 

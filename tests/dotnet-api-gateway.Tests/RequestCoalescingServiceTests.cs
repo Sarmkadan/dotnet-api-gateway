@@ -282,9 +282,9 @@ public class RequestCoalescingServiceTests : IDisposable
         var fetchCallCount = 0;
         var fetchFunc = new Func<CancellationToken, Task<byte[]?>>(async ct =>
         {
-            fetchCallCount++;
+            var call = ++fetchCallCount;
             await Task.Delay(100, ct);
-            return new byte[] { (byte)fetchCallCount };
+            return new byte[] { (byte)call };
         });
 
         // Set very low queue limit
@@ -307,12 +307,12 @@ public class RequestCoalescingServiceTests : IDisposable
         var result3 = await task3;
         var result4 = await task4;
 
-        // Assert - first 2 should coalesce (1 call), next 2 should execute independently (2 more calls = 3 total)
-        Assert.Equal(3, fetchCallCount);
+        // Assert - the leader plus 2 followers coalesce (1 call); the 4th request exceeds the queue and executes independently
+        Assert.Equal(2, fetchCallCount);
         Assert.Equal(new byte[] { 1 }, result1);
         Assert.Equal(new byte[] { 1 }, result2);
-        Assert.Equal(new byte[] { 2 }, result3);
-        Assert.Equal(new byte[] { 3 }, result4);
+        Assert.Equal(new byte[] { 1 }, result3);
+        Assert.Equal(new byte[] { 2 }, result4);
         Assert.Equal(0, _service.ActiveCoalescingGroups);
     }
 
@@ -335,7 +335,8 @@ public class RequestCoalescingServiceTests : IDisposable
             return new byte[] { 1 };
         });
 
-        var task1 = _service.GetOrCoalesceAsync(key, fetchFunc, _defaultPolicy, cts.Token);
+        // The leader is not bound to cts: only the follower below is cancelled.
+        var task1 = _service.GetOrCoalesceAsync(key, fetchFunc, _defaultPolicy);
 
         // Wait a bit for the first request to start
         await Task.Delay(50);
@@ -394,9 +395,9 @@ public class RequestCoalescingServiceTests : IDisposable
         var fetchCallCount = 0;
         var fetchFunc = new Func<CancellationToken, Task<byte[]?>>(async ct =>
         {
-            fetchCallCount++;
+            var call = ++fetchCallCount;
             await Task.Delay(50, ct);
-            return new byte[] { (byte)fetchCallCount };
+            return new byte[] { (byte)call };
         });
 
         var policy = new RequestCoalescingPolicy
@@ -429,9 +430,9 @@ public class RequestCoalescingServiceTests : IDisposable
         var fetchCallCount = 0;
         var fetchFunc = new Func<CancellationToken, Task<byte[]?>>(async ct =>
         {
-            fetchCallCount++;
+            var call = ++fetchCallCount;
             await Task.Delay(50, ct);
-            return new byte[] { (byte)fetchCallCount };
+            return new byte[] { (byte)call };
         });
 
         var policy = new RequestCoalescingPolicy
