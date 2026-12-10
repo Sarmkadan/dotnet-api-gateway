@@ -71,8 +71,9 @@ public sealed class WebhookCallbackUrlValidator
     ];
 
     private readonly WebhookSecurityOptions _options;
-    private readonly List<IPNetwork> _denyNetworks;
+    private readonly List<IPNetwork> _explicitDenyNetworks;
     private readonly List<IPNetwork> _allowNetworks;
+    private readonly List<IPNetwork> _builtInDenyNetworks;
     private readonly ILogger<WebhookCallbackUrlValidator> _logger;
 
     /// <summary>
@@ -88,8 +89,9 @@ public sealed class WebhookCallbackUrlValidator
 
         _options = options.Value;
         _logger = logger;
-        _denyNetworks = ParseCidrs(BuiltInDeniedCidrs).Concat(ParseCidrs(_options.DenyCidrs)).ToList();
+        _explicitDenyNetworks = ParseCidrs(_options.DenyCidrs).ToList();
         _allowNetworks = ParseCidrs(_options.AllowCidrs).ToList();
+        _builtInDenyNetworks = ParseCidrs(BuiltInDeniedCidrs).ToList();
     }
 
     /// <summary>
@@ -151,8 +153,11 @@ public sealed class WebhookCallbackUrlValidator
     }
 
     /// <summary>
-    /// Determines whether the given address falls inside a denied range and is not
-    /// covered by an explicit allow-list override.
+    /// Determines whether the given address must be rejected. Checks run in this order:
+    /// explicit <see cref="WebhookSecurityOptions.DenyCidrs"/>, then
+    /// <see cref="WebhookSecurityOptions.AllowCidrs"/> (which overrides the built-in ranges),
+    /// then the built-in denied ranges and loopback/link-local/multicast checks.
+    /// IPv4-mapped IPv6 addresses are unmapped first so they are checked against the IPv4 ranges.
     /// </summary>
     /// <param name="address">The resolved IP address to check.</param>
     /// <param name="reason">Describes why the address was blocked, when this method returns <c>true</c>.</param>
@@ -164,7 +169,7 @@ public sealed class WebhookCallbackUrlValidator
 
         var normalized = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 
-        foreach (var network in _denyNetworks)
+        foreach (var network in _explicitDenyNetworks)
         {
             if (network.Contains(normalized))
             {
@@ -177,6 +182,15 @@ public sealed class WebhookCallbackUrlValidator
         {
             reason = string.Empty;
             return false;
+        }
+
+        foreach (var network in _builtInDenyNetworks)
+        {
+            if (network.Contains(normalized))
+            {
+                reason = $"matches built-in denied range {network}";
+                return true;
+            }
         }
 
         if (IPAddress.IsLoopback(normalized) || normalized.IsIPv6LinkLocal || normalized.IsIPv6SiteLocal || normalized.IsIPv6Multicast)
