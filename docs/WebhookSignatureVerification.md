@@ -9,11 +9,14 @@ All webhook deliveries are signed using HMAC-SHA256 to ensure authenticity and i
 The `X-Signature` header uses the following format:
 
 ```
-X-Signature: t=<timestamp>,v1=<signature>
+X-Signature: t=<timestamp>,v1=<current_signature>[,v0=<previous_signature>]
 ```
 
 - `t`: Unix timestamp in seconds (for replay protection)
 - `v1`: HMAC-SHA256 signature using the current secret
+- `v0` (optional): HMAC-SHA256 signature using the previous secret (included during secret rotation rollover)
+
+During secret rotation, both signatures are included for a 24-hour grace period to allow receivers time to update their verification logic. After 24 hours, only the current secret signature (`v1`) is included.
 
 ## Signature Generation
 
@@ -24,7 +27,7 @@ signature = HMAC-SHA256(secret, "<timestamp>.<json_payload>")
 ```
 
 Where:
-- `secret` is the current secret for the subscription
+- `secret` is the current secret for the subscription (or previous secret for `v0`)
 - `timestamp` is the current Unix timestamp in seconds
 - `json_payload` is the JSON-serialized webhook event body
 
@@ -32,10 +35,11 @@ Where:
 
 To verify a webhook signature:
 
-1. Extract the timestamp and signature from the `X-Signature` header
+1. Extract the timestamp and all signatures from the `X-Signature` header
 2. Verify the timestamp is recent (within the last 5 minutes to prevent replay attacks)
-3. Compute the expected signature using the secret you configured for the subscription
-4. Compare the computed signature with the received signature using constant-time comparison
+3. Compute the expected signature using your configured secret
+4. Compare the computed signature with the received signature(s) using constant-time comparison
+5. Accept the webhook if **any** of the provided signatures matches (supports rotation rollover)
 
 ### Example (Python)
 
@@ -44,11 +48,28 @@ import hmac
 import hashlib
 import time
 
-def verify_signature(payload_body, signature_header, secret):
-    # Extract timestamp and signature
+def verify_signature(payload_body, signature_header, current_secret, previous_secret=None):
+    """
+    Verify webhook signature supporting dual-signature format during rotation.
+    
+    Args:
+        payload_body: Raw request body as string
+        signature_header: Value of X-Signature header
+        current_secret: Current webhook secret
+        previous_secret: Previous webhook secret (optional, for rotation grace period)
+    
+    Returns:
+        True if signature is valid, False otherwise
+    """
+    # Parse header: t=<timestamp>,v1=<sig1>[,v0=<sig0>]
     parts = signature_header.split(',')
     timestamp = parts[0].split('=')[1]
-    received_signature = parts[1].split('=')[1]
+    
+    # Extract all signatures (v1, v0, etc.)
+    signatures = {}
+    for part in parts[1:]:
+        key, value = part.split('=', 1)
+        signatures[key] = value
     
     # Verify timestamp is recent (within 5 minutes)
     current_time = int(time.time())
@@ -57,14 +78,28 @@ def verify_signature(payload_body, signature_header, secret):
     
     # Compute expected signature
     message = f"{timestamp}.{payload_body}"
-    expected_signature = hmac.new(
-        secret.encode('utf-8'),
-        message.encode('utf-8'),
-        hashlib.sha256
-    ).hexdigest()
     
-    # Constant-time comparison
-    return hmac.compare_digest(expected_signature, received_signature)
+    # Check v1 (current secret)
+    if 'v1' in signatures:
+        expected = hmac.new(
+            current_secret.encode('utf-8'),
+            message.encode('utf-8'),
+            hashlib.sha256
+        ).hexdigest()
+        if hmac.compare_digest(expected, signatures['v1']):
+            return True
+    
+    # Check v0 (previous secret) if provided
+    if previous_secret and 'v0' in signatures:
+        expected = hmac.new(
+            previous_secret.encode('utf-8'),
+            message.encode('utf-8'),
+            hashlib.sha256
+        ).hexdigest()
+        if hmac.compare_digest(expected, signatures['v0']):
+            return True
+    
+    return False
 ```
 
 ### Example (Node.js)
@@ -72,11 +107,26 @@ def verify_signature(payload_body, signature_header, secret):
 ```javascript
 const crypto = require('crypto');
 
-function verifySignature(payloadBody, signatureHeader, secret) {
-    // Extract timestamp and signature
+function verifySignature(payloadBody, signatureHeader, currentSecret, previousSecret = null) {
+    /**
+     * Verify webhook signature supporting dual-signature format during rotation.
+     * 
+     * @param {string} payloadBody - Raw request body as string
+     * @param {string} signatureHeader - Value of X-Signature header
+     * @param {string} currentSecret - Current webhook secret
+     * @param {string|null} previousSecret - Previous webhook secret (optional)
+     * @returns {boolean} True if signature is valid
+     */
+    // Parse header: t=<timestamp>,v1=<sig1>[,v0=<sig0>]
     const parts = signatureHeader.split(',');
     const timestamp = parts[0].split('=')[1];
-    const receivedSignature = parts[1].split('=')[1];
+    
+    // Extract all signatures
+    const signatures = {};
+    for (let i = 1; i < parts.length; i++) {
+        const [key, value] = parts[i].split('=');
+        signatures[key] = value;
+    }
     
     // Verify timestamp is recent (within 5 minutes)
     const currentTime = Math.floor(Date.now() / 1000);
@@ -86,16 +136,30 @@ function verifySignature(payloadBody, signatureHeader, secret) {
     
     // Compute expected signature
     const message = `${timestamp}.${payloadBody}`;
-    const expectedSignature = crypto
-        .createHmac('sha256', secret)
-        .update(message)
-        .digest('hex');
     
-    // Constant-time comparison
-    return crypto.timingSafeEqual(
-        Buffer.from(expectedSignature),
-        Buffer.from(receivedSignature)
-    );
+    // Check v1 (current secret)
+    if (signatures.v1) {
+        const expected = crypto
+            .createHmac('sha256', currentSecret)
+            .update(message)
+            .digest('hex');
+        if (crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signatures.v1))) {
+            return true;
+        }
+    }
+    
+    // Check v0 (previous secret) if provided
+    if (previousSecret && signatures.v0) {
+        const expected = crypto
+            .createHmac('sha256', previousSecret)
+            .update(message)
+            .digest('hex');
+        if (crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signatures.v0))) {
+            return true;
+        }
+    }
+    
+    return false;
 }
 ```
 
@@ -164,7 +228,7 @@ This generates a new secret and keeps the old one active for backward compatibil
 }
 ```
 
-**Important**: Update your webhook endpoint to use the new secret before the old one expires (default rotation keeps both secrets active indefinitely).
+**Important**: Update your webhook endpoint to use the new secret within 24 hours. During this 24-hour grace period, webhook deliveries will include signatures from **both** the new (`v1`) and old (`v0`) secrets. After 24 hours, only the new secret signature (`v1`) will be included.
 
 
 ### Retrieving the Current Secret
@@ -214,3 +278,13 @@ With secret `test-secret-1234567890` and timestamp `1721781600`, the signature w
 ```
 t=1721781600,v1=3f7e3b2e8f5a9c1d4b6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8
 ```
+
+### Testing During Secret Rotation
+
+During the 24-hour rotation grace period, the header includes both signatures:
+
+```
+t=1721781600,v1=<new_secret_signature>,v0=<previous_secret_signature>
+```
+
+Receivers should verify against **either** signature during this period.

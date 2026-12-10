@@ -339,8 +339,27 @@ public class WebhookManagementController : ControllerBase
             if (!string.IsNullOrWhiteSpace(subscription.CurrentSecret))
             {
                 var message = $"{testEvent.SignedAt}.{json}";
-                var signature = CryptoUtility.GenerateHmacSha256(message, subscription.CurrentSecret);
-                content.Headers.Add("X-Signature", $"t={testEvent.SignedAt},v1={signature}");
+                var currentSignature = CryptoUtility.GenerateHmacSha256(message, subscription.CurrentSecret);
+
+                // During rotation rollover (within 24 hours of SecretRotationAt), also sign with previous secret
+                var previousSecret = subscription.PreviousSecret;
+                var rotationAt = subscription.SecretRotationAt;
+                var isRotationActive = rotationAt.HasValue &&
+                                       !string.IsNullOrWhiteSpace(previousSecret) &&
+                                       DateTime.UtcNow - rotationAt.Value < TimeSpan.FromHours(24);
+
+                string signatureHeader;
+                if (isRotationActive)
+                {
+                    var previousSignature = CryptoUtility.GenerateHmacSha256(message, previousSecret!);
+                    signatureHeader = $"t={testEvent.SignedAt},v1={currentSignature},v0={previousSignature}";
+                }
+                else
+                {
+                    signatureHeader = $"t={testEvent.SignedAt},v1={currentSignature}";
+                }
+
+                content.Headers.Add("X-Signature", signatureHeader);
             }
 
             var response = await client.PostAsync(subscription.CallbackUrl, content);

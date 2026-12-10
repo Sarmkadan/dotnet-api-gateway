@@ -361,9 +361,8 @@ public sealed class WebhookRegistry
     /// <summary>
     /// Generate the HMAC-SHA256 signature header value for a webhook delivery, per the scheme
     /// documented in docs/WebhookSignatureVerification.md: HMAC-SHA256("{timestamp}.{jsonPayload}", secret).
-    /// Always signs with the subscription's current secret, since receivers are expected to
-    /// accept signatures from either the current or previous secret while a rotation is rolling
-    /// out (see <see cref="WebhookSubscription.PreviousSecret"/>).
+    /// During secret rotation (within 24 hours of <see cref="WebhookSubscription.SecretRotationAt"/>),
+    /// signs with both the current and previous secret to allow receivers a grace period to update.
     /// </summary>
     /// <param name="subscription">The webhook subscription whose secret signs the payload.</param>
     /// <param name="signedAt">Unix timestamp in seconds included in the signature to prevent replay.</param>
@@ -375,18 +374,31 @@ public sealed class WebhookRegistry
         ArgumentNullException.ThrowIfNull(subscription);
         ArgumentException.ThrowIfNullOrEmpty(jsonPayload);
 
-        var secret = subscription.CurrentSecret;
+        var currentSecret = subscription.CurrentSecret;
 
-        if (string.IsNullOrWhiteSpace(secret))
+        if (string.IsNullOrWhiteSpace(currentSecret))
         {
             _logger.LogWarning("No secret available for subscription {SubscriptionId}", subscription.Id);
             return string.Empty;
         }
 
         var message = $"{signedAt}.{jsonPayload}";
-        var signature = CryptoUtility.GenerateHmacSha256(message, secret);
+        var currentSignature = CryptoUtility.GenerateHmacSha256(message, currentSecret);
 
-        return $"t={signedAt},v1={signature}";
+        // During rotation rollover (within 24 hours of SecretRotationAt), also sign with previous secret
+        var previousSecret = subscription.PreviousSecret;
+        var rotationAt = subscription.SecretRotationAt;
+        var isRotationActive = rotationAt.HasValue &&
+                               !string.IsNullOrWhiteSpace(previousSecret) &&
+                               DateTime.UtcNow - rotationAt.Value < TimeSpan.FromHours(24);
+
+        if (isRotationActive)
+        {
+            var previousSignature = CryptoUtility.GenerateHmacSha256(message, previousSecret!);
+            return $"t={signedAt},v1={currentSignature},v0={previousSignature}";
+        }
+
+        return $"t={signedAt},v1={currentSignature}";
     }
 }
 
