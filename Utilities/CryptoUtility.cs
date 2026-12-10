@@ -98,10 +98,11 @@ public static class CryptoUtility
 
     /// <summary>
     /// Verify HMAC signature by comparing computed hash with provided signature.
+    /// The signature must be 64 hex characters; hex case is ignored. Malformed or wrong-length signatures return false.
     /// Uses constant-time comparison to prevent timing attacks.
     /// </summary>
     /// <param name="data">Data to verify.</param>
-    /// <param name="signature">Expected signature to compare against.</param>
+    /// <param name="signature">Expected hex-encoded signature to compare against.</param>
     /// <param name="secret">Secret key used for HMAC generation.</param>
     /// <returns>True if signature matches, false otherwise.</returns>
     /// <exception cref="ArgumentNullException">Thrown if data, signature, or secret is null.</exception>
@@ -114,18 +115,16 @@ public static class CryptoUtility
         if (string.IsNullOrWhiteSpace(data) || string.IsNullOrWhiteSpace(signature))
             return false;
 
-        var computedSignature = GenerateHmacSha256(data, secret);
-        return CryptographicOperations.FixedTimeEquals(
-            Encoding.UTF8.GetBytes(signature),
-            Encoding.UTF8.GetBytes(computedSignature));
+        return VerifyHmacSha256Bytes(Encoding.UTF8.GetBytes(data), signature, secret);
     }
 
     /// <summary>
     /// Verify HMAC signature for byte array data.
+    /// The signature must be 64 hex characters; hex case is ignored. Malformed or wrong-length signatures return false.
     /// Uses constant-time comparison to prevent timing attacks.
     /// </summary>
     /// <param name="data">Data to verify as byte array.</param>
-    /// <param name="signature">Expected signature to compare against.</param>
+    /// <param name="signature">Expected hex-encoded signature to compare against.</param>
     /// <param name="secret">Secret key used for HMAC generation.</param>
     /// <returns>True if signature matches, false otherwise.</returns>
     /// <exception cref="ArgumentNullException">Thrown if data, signature, or secret is null.</exception>
@@ -138,10 +137,43 @@ public static class CryptoUtility
         if (data.Length == 0 || string.IsNullOrWhiteSpace(signature))
             return false;
 
-        var computedSignature = GenerateHmacSha256(data, secret);
-        return CryptographicOperations.FixedTimeEquals(
-            Encoding.UTF8.GetBytes(signature),
-            Encoding.UTF8.GetBytes(computedSignature));
+        return VerifyHmacSha256Bytes(data, signature, secret);
+    }
+
+    /// <summary>
+    /// Compares the raw HMAC-SHA256 of <paramref name="data"/> with the hex-decoded <paramref name="signature"/>.
+    /// </summary>
+    private static bool VerifyHmacSha256Bytes(byte[] data, string signature, string secret)
+    {
+        if (string.IsNullOrWhiteSpace(secret))
+            return false;
+
+        var providedSignature = TryDecodeHmacSha256Hex(signature);
+        if (providedSignature is null)
+            return false;
+
+        var computedSignature = HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), data);
+        return CryptographicOperations.FixedTimeEquals(providedSignature, computedSignature);
+    }
+
+    /// <summary>
+    /// Decodes a hex-encoded HMAC-SHA256 value (32 bytes, 64 hex characters, either case).
+    /// </summary>
+    /// <returns>The decoded 32 bytes, or null if the value is not exactly 64 valid hex characters.</returns>
+    private static byte[]? TryDecodeHmacSha256Hex(string signature)
+    {
+        const int hmacSha256HexLength = 64;
+        if (signature.Length != hmacSha256HexLength)
+            return null;
+
+        try
+        {
+            return Convert.FromHexString(signature);
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -157,15 +189,12 @@ public static class CryptoUtility
             throw new ArgumentException("Length must be greater than 0", nameof(length));
 
         const string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-        var data = new byte[length];
-
-        using var rng = RandomNumberGenerator.Create();
-        rng.GetBytes(data);
 
         var result = new StringBuilder(length);
         for (int i = 0; i < length; i++)
         {
-            result.Append(chars[data[i] % chars.Length]);
+            // GetInt32 uses rejection sampling, so every character is equally likely (no modulo bias).
+            result.Append(chars[RandomNumberGenerator.GetInt32(chars.Length)]);
         }
 
         return result.ToString();

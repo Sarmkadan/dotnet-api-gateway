@@ -481,6 +481,116 @@ public class CryptoUtilityTests
             // Assert
             result.Should().BeFalse("incorrect signature with byte array should fail verification");
         }
+
+        /// <summary>
+        /// Verifies that VerifyHmacSha256 accepts a lowercase hex signature, as most webhook senders emit.
+        /// </summary>
+        [Fact]
+        public void VerifyHmacSha256_WithLowercaseSignature_ReturnsTrue()
+        {
+            // Arrange
+            var data = "webhook payload";
+            var secret = "my secret key";
+            var lowercaseSignature = CryptoUtility.GenerateHmacSha256(data, secret).ToLowerInvariant();
+
+            // Act
+            var result = CryptoUtility.VerifyHmacSha256(data, lowercaseSignature, secret);
+
+            // Assert
+            result.Should().BeTrue("lowercase hex signature should verify successfully");
+        }
+
+        /// <summary>
+        /// Verifies that VerifyHmacSha256 accepts an uppercase hex signature.
+        /// </summary>
+        [Fact]
+        public void VerifyHmacSha256_WithUppercaseSignature_ReturnsTrue()
+        {
+            // Arrange
+            var data = "webhook payload";
+            var secret = "my secret key";
+            var uppercaseSignature = CryptoUtility.GenerateHmacSha256(data, secret).ToUpperInvariant();
+
+            // Act
+            var result = CryptoUtility.VerifyHmacSha256(data, uppercaseSignature, secret);
+
+            // Assert
+            result.Should().BeTrue("uppercase hex signature should verify successfully");
+        }
+
+        /// <summary>
+        /// Verifies that VerifyHmacSha256 accepts a lowercase hex signature for byte array data.
+        /// </summary>
+        [Fact]
+        public void VerifyHmacSha256_WithByteArrayDataAndLowercaseSignature_ReturnsTrue()
+        {
+            // Arrange
+            var data = Encoding.UTF8.GetBytes("webhook payload");
+            var secret = "my secret key";
+            var lowercaseSignature = CryptoUtility.GenerateHmacSha256(data, secret).ToLowerInvariant();
+
+            // Act
+            var result = CryptoUtility.VerifyHmacSha256(data, lowercaseSignature, secret);
+
+            // Assert
+            result.Should().BeTrue("lowercase hex signature with byte array should verify successfully");
+        }
+
+        /// <summary>
+        /// Verifies that VerifyHmacSha256 returns false, without throwing, when the signature contains non-hex characters.
+        /// </summary>
+        [Fact]
+        public void VerifyHmacSha256_WithNonHexSignature_ReturnsFalse()
+        {
+            // Arrange
+            var data = "webhook payload";
+            var secret = "my secret key";
+            var nonHexSignature = new string('z', 64);
+
+            // Act
+            var result = CryptoUtility.VerifyHmacSha256(data, nonHexSignature, secret);
+
+            // Assert
+            result.Should().BeFalse("non-hex signature should fail verification without throwing");
+        }
+
+        /// <summary>
+        /// Verifies that VerifyHmacSha256 returns false when the signature is one byte (two hex characters) too short.
+        /// </summary>
+        [Fact]
+        public void VerifyHmacSha256_WithSignatureOneByteTooShort_ReturnsFalse()
+        {
+            // Arrange
+            var data = "webhook payload";
+            var secret = "my secret key";
+            var signature = CryptoUtility.GenerateHmacSha256(data, secret);
+            var truncatedSignature = signature[..^2];
+
+            // Act
+            var result = CryptoUtility.VerifyHmacSha256(data, truncatedSignature, secret);
+
+            // Assert
+            result.Should().BeFalse("signature missing one byte should fail verification");
+        }
+
+        /// <summary>
+        /// Verifies that VerifyHmacSha256 returns false for byte array data when the signature is one byte too short.
+        /// </summary>
+        [Fact]
+        public void VerifyHmacSha256_WithByteArrayDataAndSignatureOneByteTooShort_ReturnsFalse()
+        {
+            // Arrange
+            var data = Encoding.UTF8.GetBytes("webhook payload");
+            var secret = "my secret key";
+            var signature = CryptoUtility.GenerateHmacSha256(data, secret).ToLowerInvariant();
+            var truncatedSignature = signature[..^2];
+
+            // Act
+            var result = CryptoUtility.VerifyHmacSha256(data, truncatedSignature, secret);
+
+            // Assert
+            result.Should().BeFalse("truncated signature with byte array should fail verification");
+        }
     }
 
     /// <summary>
@@ -644,6 +754,22 @@ public class CryptoUtilityTests
             // Assert
             result1.Should().NotBe(result2, "different calls should produce different random strings");
             result2.Should().NotBe(result3, "different calls should produce different random strings");
+        }
+
+        /// <summary>
+        /// Verifies that GenerateRandomString output contains only ASCII letters and digits and has the requested length.
+        /// </summary>
+        [Fact]
+        public void GenerateRandomString_WithLargeLength_ContainsOnlyAllowedCharactersAndHasRequestedLength()
+        {
+            // Arrange
+            const int length = 4096;
+
+            // Act
+            var result = CryptoUtility.GenerateRandomString(length);
+
+            // Assert
+            result.Should().MatchRegex("^[A-Za-z0-9]{4096}$", "output should be exactly the requested length and use only letters and digits");
         }
     }
 
