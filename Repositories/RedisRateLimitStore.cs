@@ -28,7 +28,38 @@ public sealed class RedisRateLimitStore : IRateLimitStore, IDisposable
         _redis = ConnectionMultiplexer.Connect(connectionString);
         _db = _redis.GetDatabase();
         _logger = logger;
-        _logger.LogInformation("RedisRateLimitStore initialized with connection string: {ConnectionString}", connectionString);
+        _logger.LogInformation("RedisRateLimitStore initialized with connection string: {ConnectionString}", RedactConnectionString(connectionString));
+    }
+
+    /// <summary>
+    /// Returns the connection string with the <c>password</c> and <c>user</c> option values replaced by <c>***</c>.
+    /// Endpoints and all other options are kept, so the result is safe to log.
+    /// </summary>
+    /// <param name="connectionString">A StackExchange.Redis configuration string, e.g. <c>host:6379,password=...,ssl=true</c>.</param>
+    /// <returns>The redacted connection string. Keys are matched case-insensitively; the input is returned unchanged when it has no credential options.</returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="connectionString"/> is null, empty, or whitespace.</exception>
+    public static string RedactConnectionString(string connectionString)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+
+        var parts = connectionString.Split(',');
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var separator = parts[i].IndexOf('=');
+            if (separator <= 0)
+            {
+                continue;
+            }
+
+            var key = parts[i][..separator].Trim();
+            if (key.Equals("password", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("user", StringComparison.OrdinalIgnoreCase))
+            {
+                parts[i] = parts[i][..(separator + 1)] + "***";
+            }
+        }
+
+        return string.Join(',', parts);
     }
 
     public void Dispose()
