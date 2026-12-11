@@ -58,6 +58,11 @@ public sealed class RequestCachingDecorator
     /// <summary>
     /// Get or fetch with fallback to stale cache if fetch fails.
     /// Provides resilience by serving stale data when source is unavailable.
+    /// On every successful fetch the result is also written to <c>{cacheKey}:stale</c> so it survives
+    /// the fresh entry's expiry. The stale TTL is <paramref name="staleCacheTtl"/>; when it is null
+    /// it defaults to 10x <paramref name="cacheDuration"/>. When <paramref name="cacheDuration"/> is null
+    /// nothing is cached and no stale copy is written, so the failure path rethrows.
+    /// Stale copies are removed by <see cref="InvalidateAsync"/> because they share the key prefix.
     /// </summary>
     public async Task<T?> GetOrFetchWithFallbackAsync<T>(
         string cacheKey,
@@ -76,6 +81,9 @@ public sealed class RequestCachingDecorator
             return cached;
         }
 
+        var staleKey = $"{cacheKey}:stale";
+        var staleTtl = ResolveStaleTtl(cacheDuration, staleCacheTtl);
+
         try
         {
             // Fetch from source
@@ -85,6 +93,8 @@ public sealed class RequestCachingDecorator
             if (result is not null && cacheDuration.HasValue)
             {
                 await _cacheService.SetAsync(cacheKey, result, cacheDuration.Value);
+                if (staleTtl.HasValue)
+                    await _cacheService.SetAsync(staleKey, result, staleTtl.Value);
                 _logger.LogDebug("Cached result for key: {CacheKey}", cacheKey);
             }
 
@@ -95,7 +105,6 @@ public sealed class RequestCachingDecorator
             _logger.LogWarning(ex, "Source fetch failed, trying stale cache for key: {CacheKey}", cacheKey);
 
             // Fall back to stale cache
-            var staleKey = $"{cacheKey}:stale";
             var staleCache = await _cacheService.GetAsync<T>(staleKey);
 
             if (staleCache is not null)
@@ -103,9 +112,9 @@ public sealed class RequestCachingDecorator
                 _logger.LogInformation("Returning stale cache for key: {CacheKey}", cacheKey);
 
                 // Refresh stale cache timeout
-                if (staleCacheTtl.HasValue)
+                if (staleTtl.HasValue)
                 {
-                    await _cacheService.SetAsync(staleKey, staleCache, staleCacheTtl.Value);
+                    await _cacheService.SetAsync(staleKey, staleCache, staleTtl.Value);
                 }
 
                 return staleCache;
@@ -114,6 +123,16 @@ public sealed class RequestCachingDecorator
             // No cache available, rethrow
             throw;
         }
+    }
+
+    private const int DefaultStaleTtlMultiplier = 10;
+
+    private static TimeSpan? ResolveStaleTtl(TimeSpan? cacheDuration, TimeSpan? staleCacheTtl)
+    {
+        if (staleCacheTtl.HasValue)
+            return staleCacheTtl;
+
+        return cacheDuration.HasValue ? cacheDuration.Value * DefaultStaleTtlMultiplier : null;
     }
 
     /// <summary>
