@@ -61,7 +61,10 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<JwtValidationService>();
         services.AddSingleton<CircuitBreakerService>();
         services.AddSingleton<MetricsService>();
-        services.AddSingleton<CacheService>();
+        services.AddOptions<CacheServiceOptions>()
+            .Bind(configuration.GetSection(CacheServiceOptions.SectionName));
+        services.AddSingleton<CacheService>(sp =>
+            new CacheService(sp.GetRequiredService<IOptions<CacheServiceOptions>>().Value));
 services.AddSingleton<GatewayManagementService>();
         services.AddSingleton<IResponseTransformer, ResponseTransformationService>();
         services.AddSingleton<RequestTransformationService>();

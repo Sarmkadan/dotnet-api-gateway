@@ -7,18 +7,38 @@
 namespace DotNetApiGateway.Services;
 
 using System.Collections.Concurrent;
+using DotNetApiGateway.Configuration;
 
 /// <summary>
 /// Service for managing response caching with configurable strategies
 /// </summary>
 public sealed class CacheService : IDisposable
 {
+    private const double EvictionLowWatermark = 0.9;
+
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new();
     private readonly ReaderWriterLockSlim _lock = new();
     private readonly Timer _cleanupTimer;
+    private readonly object _evictionGate = new();
+    private readonly int _maxEntries;
+    private readonly long? _maxTotalBytes;
+    // Approximate total of TrackedSizeBytes; exact after each eviction pass, may overcount after invalidations.
+    private long _totalBytes;
 
-    public CacheService()
+    public CacheService() : this(new CacheServiceOptions())
     {
+    }
+
+    public CacheService(CacheServiceOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (options.MaxEntries < 1)
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxEntries must be at least 1.");
+        if (options.MaxTotalBytes is <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxTotalBytes must be positive when set.");
+
+        _maxEntries = options.MaxEntries;
+        _maxTotalBytes = options.MaxTotalBytes;
         _cleanupTimer = new Timer(CleanupExpiredEntries, null, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5));
     }
 
@@ -81,8 +101,79 @@ public sealed class CacheService : IDisposable
             ExpiresAt = DateTime.UtcNow.AddSeconds(durationSeconds),
             CachedAt = DateTime.UtcNow
         };
+        entry.TrackedSizeBytes = entry.GetSizeBytes();
 
-        _cache[cacheKey] = entry;
+        lock (_evictionGate)
+        {
+            if (_cache.TryGetValue(cacheKey, out var previous))
+                _totalBytes -= previous.TrackedSizeBytes;
+
+            _cache[cacheKey] = entry;
+            _totalBytes += entry.TrackedSizeBytes;
+
+            if (IsOverLimit())
+                EvictToLowWatermark(cacheKey);
+        }
+    }
+
+    private bool IsOverLimit()
+    {
+        return _cache.Count > _maxEntries ||
+               (_maxTotalBytes is { } maxBytes && _totalBytes > maxBytes);
+    }
+
+    /// <summary>
+    /// Runs one batch eviction: drops expired entries, then the least-recently-accessed ones
+    /// until both limits are at or below the low watermark. The entry just inserted is never evicted.
+    /// Cost is one snapshot plus one sort per batch, amortized over roughly 10% of MaxEntries inserts.
+    /// </summary>
+    private void EvictToLowWatermark(string justInserted)
+    {
+        var lowCount = (int)(_maxEntries * EvictionLowWatermark);
+        var lowBytes = _maxTotalBytes is { } maxBytes
+            ? (long)(maxBytes * EvictionLowWatermark)
+            : long.MaxValue;
+
+        var count = 0;
+        long total = 0;
+        var candidates = new List<KeyValuePair<string, CacheEntry>>(_cache.Count);
+        foreach (var pair in _cache)
+        {
+            if (pair.Value.IsExpired())
+            {
+                _cache.TryRemove(pair);
+                continue;
+            }
+
+            count++;
+            total += pair.Value.TrackedSizeBytes;
+            candidates.Add(pair);
+        }
+
+        if (count > lowCount || total > lowBytes)
+        {
+            candidates.Sort((a, b) => GetRecency(a.Value).CompareTo(GetRecency(b.Value)));
+            foreach (var pair in candidates)
+            {
+                if (count <= lowCount && total <= lowBytes)
+                    break;
+                if (pair.Key == justInserted)
+                    continue;
+
+                if (_cache.TryRemove(pair))
+                {
+                    count--;
+                    total -= pair.Value.TrackedSizeBytes;
+                }
+            }
+        }
+
+        _totalBytes = total;
+    }
+
+    private static DateTime GetRecency(CacheEntry entry)
+    {
+        return entry.LastAccessAt != default ? entry.LastAccessAt : entry.CachedAt;
     }
 
     public void InvalidateCache(string cacheKey)
@@ -237,6 +328,8 @@ public sealed class CacheEntry
     public DateTime ExpiresAt { get; set; }
     public DateTime CachedAt { get; set; }
     public DateTime LastAccessAt { get; set; }
+    // Size recorded at insert time, used for the MaxTotalBytes accounting.
+    internal long TrackedSizeBytes { get; set; }
     public long HitCount
     {
         get => Interlocked.Read(ref _hitCount);
