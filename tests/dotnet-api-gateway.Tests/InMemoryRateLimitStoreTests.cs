@@ -930,6 +930,128 @@ public class InMemoryRateLimitStoreTests
     }
 
     /// <summary>
+    /// Verifies that keys idle for longer than the threshold are removed from the store,
+    /// including their sliding-window history, so a returning key starts from a clean state.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Fact]
+    public async Task PurgeIdle_RemovesIdleKeys_AndTheirSlidingWindowHistory()
+    {
+        // Arrange
+        var slidingPolicy = new RateLimitPolicy { Strategy = RateLimitStrategy.SlidingWindow, RequestsPerMinute = 3, BurstSize = 3 };
+        for (int i = 0; i < 3; i++)
+        {
+            await _store.IsRequestAllowedAsync("idle-sliding", slidingPolicy);
+        }
+        await _store.IsRequestAllowedAsync("idle-bucket", _tokenBucketPolicy);
+
+        _clock.Advance(TimeSpan.FromHours(2));
+
+        // Act
+        var removed = _store.PurgeIdle(TimeSpan.FromHours(1));
+
+        // Assert
+        removed.Should().Be(2);
+        (await _store.GetAllEntriesAsync()).Should().BeEmpty();
+        (await _store.IsRequestAllowedAsync("idle-sliding", slidingPolicy)).Should().BeTrue("a purged key starts with an empty window");
+    }
+
+    /// <summary>
+    /// Verifies that a key with recent activity survives a purge with its counters intact,
+    /// while an idle key next to it is removed.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Fact]
+    public async Task PurgeIdle_KeepsActiveKeys_WithTheirCounts()
+    {
+        // Arrange
+        await _store.IsRequestAllowedAsync("idle-key", _fixedWindowPolicy);
+        _clock.Advance(TimeSpan.FromHours(2));
+
+        var slidingPolicy = new RateLimitPolicy { Strategy = RateLimitStrategy.SlidingWindow, RequestsPerMinute = 3, BurstSize = 3 };
+        for (int i = 0; i < 2; i++)
+        {
+            await _store.IsRequestAllowedAsync("active-sliding", slidingPolicy);
+        }
+        await _store.IsRequestAllowedAsync("active-fixed", _fixedWindowPolicy);
+        await _store.IsRequestAllowedAsync("active-fixed", _fixedWindowPolicy);
+
+        // Act
+        var removed = _store.PurgeIdle(TimeSpan.FromHours(1));
+
+        // Assert
+        removed.Should().Be(1);
+        var keys = (await _store.GetAllEntriesAsync()).Select(e => e.Key).ToList();
+        keys.Should().BeEquivalentTo(new[] { "active-sliding", "active-fixed" });
+
+        var fixedEntry = await _store.GetEntryAsync("active-fixed", _fixedWindowPolicy);
+        fixedEntry.Count.Should().Be(2);
+        var slidingEntry = await _store.GetEntryAsync("active-sliding", slidingPolicy);
+        slidingEntry.Count.Should().Be(2);
+    }
+
+    /// <summary>
+    /// Verifies that purging while requests are in flight neither throws nor resets the
+    /// counter of an active key: every request is counted exactly once.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Fact]
+    public async Task PurgeIdle_ConcurrentWithRequests_DoesNotResetActiveKeyCount()
+    {
+        // Arrange
+        const int workers = 4;
+        const int requestsPerWorker = 250;
+        var policy = new RateLimitPolicy { Strategy = RateLimitStrategy.FixedWindow, RequestsPerMinute = 10000, BurstSize = 1 };
+        await _store.IsRequestAllowedAsync("hot-key", policy);
+
+        // Act
+        var requestTasks = Enumerable.Range(0, workers).Select(_ => Task.Run(async () =>
+        {
+            var allowed = 0;
+            for (int i = 0; i < requestsPerWorker; i++)
+            {
+                if (await _store.IsRequestAllowedAsync("hot-key", policy))
+                {
+                    allowed++;
+                }
+            }
+            return allowed;
+        })).ToArray();
+
+        var purgeTask = Task.Run(() =>
+        {
+            var totalPurged = 0;
+            for (int i = 0; i < 500; i++)
+            {
+                totalPurged += _store.PurgeIdle(TimeSpan.FromHours(1));
+            }
+            return totalPurged;
+        });
+
+        var allowedPerWorker = await Task.WhenAll(requestTasks);
+        var purged = await purgeTask;
+
+        // Assert
+        purged.Should().Be(0, "the key is active and must never be purged");
+        allowedPerWorker.Sum().Should().Be(workers * requestsPerWorker);
+        var entry = await _store.GetEntryAsync("hot-key", policy);
+        entry.Count.Should().Be(1 + workers * requestsPerWorker);
+    }
+
+    /// <summary>
+    /// Verifies that a negative idle threshold is rejected instead of purging every key.
+    /// </summary>
+    [Fact]
+    public void PurgeIdle_NegativeThreshold_Throws()
+    {
+        // Act
+        var act = () => _store.PurgeIdle(TimeSpan.FromSeconds(-1));
+
+        // Assert
+        act.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    /// <summary>
     /// A clock that only moves when the test advances it, so window and refill
     /// behaviour can be exercised without real waiting.
     /// </summary>

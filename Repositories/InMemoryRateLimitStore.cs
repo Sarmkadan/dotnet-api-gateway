@@ -221,6 +221,49 @@ public sealed class InMemoryRateLimitStore : IRateLimitStore
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Removes entries, and their sliding-window request history, whose <see cref="RateLimitEntry.LastRequest"/>
+    /// is older than <paramref name="idleFor"/> relative to the store clock.
+    /// </summary>
+    /// <param name="idleFor">
+    /// How long a key must have been idle before it is removed. Must be at least the longest window in use
+    /// (one hour for hourly fixed windows); shorter values can drop counters that still affect decisions.
+    /// </param>
+    /// <returns>The number of keys removed.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="idleFor"/> is negative.</exception>
+    public int PurgeIdle(TimeSpan idleFor)
+    {
+        if (idleFor < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(idleFor), "Idle threshold must not be negative.");
+        }
+
+        var cutoff = _timeProvider.GetUtcNow().UtcDateTime - idleFor;
+        var removed = 0;
+
+        // Enumerating a ConcurrentDictionary is lock-free and tolerates concurrent mutation.
+        foreach (var (key, entry) in _storage)
+        {
+            // Re-check under the entry lock: IsRequestAllowedAsync updates LastRequest under the same lock,
+            // so an entry that became active after the scan above is kept.
+            lock (entry)
+            {
+                if (entry.LastRequest >= cutoff)
+                {
+                    continue;
+                }
+
+                if (_storage.TryRemove(new KeyValuePair<string, RateLimitEntry>(key, entry)))
+                {
+                    _slidingWindows.TryRemove(key, out _);
+                    removed++;
+                }
+            }
+        }
+
+        return removed;
+    }
+
     private DateTime GetFixedWindowStart(DateTime now, int windowSeconds)
     {
         return new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute / (windowSeconds / 60) * (windowSeconds / 60), 0, DateTimeKind.Utc);

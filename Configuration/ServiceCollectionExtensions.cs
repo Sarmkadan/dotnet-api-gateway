@@ -12,6 +12,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Logging;
 using DotNetApiGateway.Middleware;
 using DotNetApiGateway.Integration;
+using DotNetApiGateway.BackgroundServices;
 
 /// <summary>
 /// Extension methods for configuring gateway services in dependency injection
@@ -54,6 +55,9 @@ public static class ServiceCollectionExtensions
         // Register rate limit stores and factory
         services.AddSingleton<InMemoryRateLimitStore>();
         services.AddSingleton<IRateLimitStoreFactory, RateLimitStoreFactory>();
+
+        // Periodically purges idle in-memory rate limit keys (and expired cache entries)
+        services.AddHostedService<CacheCleanupWorker>();
 
         // Register services
         services.AddSingleton<RoutingService>();
